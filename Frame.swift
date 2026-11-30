@@ -6,7 +6,7 @@ import UniformTypeIdentifiers
 import AudioToolbox
 import AVKit
 
-@main struct FrameApp: App { @StateObject var camera = Camera(); var body: some Scene { WindowGroup("Frame") { ContentView(camera: camera).frame(minWidth: 760, minHeight: 540) }.windowStyle(.titleBar) } }
+@main struct FrameApp: App { @StateObject var camera = Camera(); var body: some Scene { WindowGroup("Frame") { ContentView(camera: camera).frame(minWidth: 1000, minHeight: 640) }.windowStyle(.titleBar) } }
 struct CameraMode: Identifiable {
  let id: Int; let format: AVCaptureDevice.Format; let fps: Int
  var label: String { let d = CMVideoFormatDescriptionGetDimensions(format.formatDescription); return "\(d.width) × \(d.height) · \(fps) fps" }
@@ -16,15 +16,19 @@ final class Camera: NSObject, ObservableObject, AVCaptureFileOutputRecordingDele
  let movie = AVCaptureMovieFileOutput(); let ao = AVCaptureAudioDataOutput()
  @Published var cameras: [AVCaptureDevice] = []; @Published var microphones: [AVCaptureDevice] = []; @Published var video = ""; @Published var audio = ""; @Published var status = "Choose a camera"; @Published var recording = false
  @Published var modes: [CameraMode] = []; @Published var mode = 0; @Published var channel = 1; @Published var levels: [Float] = []; @Published var lastURL: URL?; @Published var ready = false
+ @Published var recordingSince: Date?; @Published var saveFolder = FileManager.default.homeDirectoryForCurrentUser
  private var target: URL?; private var wantsAudio = true; private var meterTime = Date.distantPast
  override init() { super.init(); Task { @MainActor in
  let v = await AVCaptureDevice.requestAccess(for: .video); let a = await AVCaptureDevice.requestAccess(for: .audio)
  guard v else { status = "Camera permission denied"; return }
  if #available(macOS 14.0, *) { cameras = AVCaptureDevice.DiscoverySession(deviceTypes: [.builtInWideAngleCamera, .external, .continuityCamera], mediaType: .video, position: .unspecified).devices } else { cameras = AVCaptureDevice.devices(for: .video) }
- microphones = a ? AVCaptureDevice.devices(for: .audio) : []; video = cameras.first(where: {$0.localizedName.lowercased().contains("iphone")})?.uniqueID ?? cameras.first?.uniqueID ?? ""; audio = microphones.first(where: {$0.localizedName.lowercased().contains("scarlett")})?.uniqueID ?? microphones.first?.uniqueID ?? ""; refreshModes(); configure()
+ microphones = a ? AVCaptureDevice.devices(for: .audio) : []; video = cameras.first(where: {$0.localizedName.lowercased().contains("iphone")})?.uniqueID ?? cameras.first?.uniqueID ?? ""; audio = microphones.first(where: {$0.localizedName.lowercased().contains("scarlett")})?.uniqueID ?? microphones.first?.uniqueID ?? ""; let defaults = UserDefaults.standard
+ if let saved = defaults.string(forKey:"frame.camera"), cameras.contains(where: {$0.uniqueID == saved}) { video = saved }
+ if let saved = defaults.string(forKey:"frame.mic"), saved.isEmpty || microphones.contains(where: {$0.uniqueID == saved}) { audio = saved }
+ refreshModes(); configure()
  } }
- func refreshModes() { var result: [CameraMode] = []; var seen = Set<String>(); if let device = cameras.first(where: {$0.uniqueID == video}) { for f in device.formats { let d = CMVideoFormatDescriptionGetDimensions(f.formatDescription); for fps in [24,25,30,50,60] where f.videoSupportedFrameRateRanges.contains(where: {$0.minFrameRate <= Double(fps) && $0.maxFrameRate >= Double(fps)}) { let key = "\(d.width)x\(d.height)-\(fps)"; if seen.insert(key).inserted { result.append(CameraMode(id:result.count,format:f,fps:fps)) } } } }; modes = result.sorted { let a = CMVideoFormatDescriptionGetDimensions($0.format.formatDescription); let b = CMVideoFormatDescriptionGetDimensions($1.format.formatDescription); return a.width == b.width ? $0.fps < $1.fps : a.width > b.width }; mode = modes.first(where: {$0.fps == 30})?.id ?? modes.first?.id ?? 0 }
- func configure() { ready = false; let v = cameras.first { $0.uniqueID == video }; let a = microphones.first { $0.uniqueID == audio }; let m = modes.first {$0.id == mode}; queue.async {
+ func refreshModes() { var result: [CameraMode] = []; var seen = Set<String>(); if let device = cameras.first(where: {$0.uniqueID == video}) { for f in device.formats { let d = CMVideoFormatDescriptionGetDimensions(f.formatDescription); for fps in [24,25,30,50,60] where f.videoSupportedFrameRateRanges.contains(where: {$0.minFrameRate <= Double(fps) && $0.maxFrameRate >= Double(fps)}) { let key = "\(d.width)x\(d.height)-\(fps)"; if seen.insert(key).inserted { result.append(CameraMode(id:result.count,format:f,fps:fps)) } } } }; modes = result.sorted { let a = CMVideoFormatDescriptionGetDimensions($0.format.formatDescription); let b = CMVideoFormatDescriptionGetDimensions($1.format.formatDescription); return a.width == b.width ? $0.fps < $1.fps : a.width > b.width }; mode = modes.first(where: {$0.label == UserDefaults.standard.string(forKey:"frame.format."+video)})?.id ?? modes.first(where: {$0.fps == 24})?.id ?? modes.first?.id ?? 0 }
+ func configure() { ready = false; let v = cameras.first { $0.uniqueID == video }; let a = microphones.first { $0.uniqueID == audio }; let m = modes.first {$0.id == mode}; UserDefaults.standard.set(video,forKey:"frame.camera"); UserDefaults.standard.set(audio,forKey:"frame.mic"); UserDefaults.standard.set(m?.label,forKey:"frame.format."+video); queue.async {
  guard self.target == nil, !self.movie.isRecording else { return }; self.session.beginConfiguration(); self.session.inputs.forEach { self.session.removeInput($0) }
  var audioOK = a == nil; var videoOK = false
  if let v = v, let input = try? AVCaptureDeviceInput(device:v), self.session.canAddInput(input) { self.session.addInput(input); videoOK = true }
@@ -41,7 +45,7 @@ final class Camera: NSObject, ObservableObject, AVCaptureFileOutputRecordingDele
  guard ready else { return }
  let panel = NSSavePanel(); panel.nameFieldStringValue = "Frame-\(Int(Date().timeIntervalSince1970)).mov"; panel.allowedContentTypes = [.quickTimeMovie]
  guard panel.runModal() == .OK, let url = panel.url else { return }
- recording = true; status = "Starting recording…"
+ saveFolder = url.deletingLastPathComponent(); recording = true; status = "Starting recording…"
  queue.async {
  guard let videoConnection = self.movie.connection(with:.video), videoConnection.isActive,
  !self.wantsAudio || self.movie.connection(with:.audio)?.isActive == true else {
@@ -52,7 +56,7 @@ final class Camera: NSObject, ObservableObject, AVCaptureFileOutputRecordingDele
  }
  }
  func fileOutput(_ output: AVCaptureFileOutput, didStartRecordingTo fileURL: URL, from connections: [AVCaptureConnection]) {
- DispatchQueue.main.async { self.status = "Recording · native camera and microphone" }
+ DispatchQueue.main.async { self.recordingSince = Date(); self.status = "Recording · native camera and microphone" }
  }
  func fileOutput(_ output: AVCaptureFileOutput, didFinishRecordingTo outputFileURL: URL, from connections: [AVCaptureConnection], error: Error?) {
  queue.async {
@@ -61,7 +65,7 @@ final class Camera: NSObject, ObservableObject, AVCaptureFileOutputRecordingDele
  let asset = AVURLAsset(url:outputFileURL)
  let hasAudio = !asset.tracks(withMediaType:.audio).isEmpty
  DispatchQueue.main.async {
- self.recording = false
+ self.recording = false; self.recordingSince = nil
  if !success { self.status = error?.localizedDescription ?? "Recording failed"; return }
  self.lastURL = outputFileURL
  self.status = expectedAudio && !hasAudio ? "WARNING: saved video has no audio track" : "Saved \(outputFileURL.lastPathComponent)" + (hasAudio ? " · audio verified" : " · video only")
@@ -78,8 +82,108 @@ final class Camera: NSObject, ObservableObject, AVCaptureFileOutputRecordingDele
  }
 }
 struct Preview: NSViewRepresentable { let session: AVCaptureSession; func makeNSView(context: Context) -> NSView { let view = NSView(); view.wantsLayer = true; let layer = AVCaptureVideoPreviewLayer(session: session); layer.videoGravity = .resizeAspect; view.layer = layer; return view }; func updateNSView(_ view: NSView, context: Context) {} }
-struct ContentView: View { @ObservedObject var camera: Camera; @State var mirrorPreview = false; @State var editing = false; @State var portrait = true; @State var square = false; @State var fourFive = false; @State var thirds = true; @State var showPrompter = false; @State var script = "Paste your talking-head script here."; @State var speed = 35.0; @State var fontSize = 30.0; @State var playing = false; @State var offset = 0.0; @State var mirror = false; let clock = Timer.publish(every: 0.03, on: .main, in: .common).autoconnect()
- var body: some View { VStack(spacing: 12) { ZStack { Color.black; Preview(session: camera.session).scaleEffect(x: mirrorPreview ? -1 : 1, y: 1); GeometryReader { g in let w = g.size.width; let h = g.size.height; if thirds { Path { p in for i in 1...2 { let x = w * CGFloat(i)/3; let y = h * CGFloat(i)/3; p.move(to: CGPoint(x:x,y:0)); p.addLine(to: CGPoint(x:x,y:h)); p.move(to: CGPoint(x:0,y:y)); p.addLine(to: CGPoint(x:w,y:y)) } }.stroke(.white.opacity(0.45), lineWidth: 1) }; if portrait { guide("9:16", ratio: 9/16, color: .yellow, w:w,h:h) }; if square { guide("1:1", ratio: 1, color: .cyan,w:w,h:h) }; if fourFive { guide("4:5", ratio: 4/5, color: .green,w:w,h:h) } }.allowsHitTesting(false) ; if showPrompter { VStack { prompter; Spacer(minLength: 0) }.padding(.top, 12) } }.aspectRatio(16/9, contentMode: .fit).clipped(); HStack { Toggle("Mirror preview", isOn:$mirrorPreview); Toggle("Thirds", isOn:$thirds); Toggle("9:16",isOn:$portrait); Toggle("1:1",isOn:$square); Toggle("4:5",isOn:$fourFive) ; Toggle("Prompter", isOn: $showPrompter) }.toggleStyle(.checkbox); if showPrompter { prompterControls }; HStack { Picker("Camera", selection:$camera.video) { ForEach(camera.cameras,id:\.uniqueID) { Text($0.localizedName).tag($0.uniqueID) } }.onChange(of:camera.video) { _ in camera.refreshModes(); camera.configure() }; Picker("Mic",selection:$camera.audio) { Text("None").tag(""); ForEach(camera.microphones,id:\.uniqueID) { Text($0.localizedName).tag($0.uniqueID) } }.onChange(of:camera.audio) { _ in camera.configure() } }.disabled(camera.recording); HStack { Picker("Format",selection:$camera.mode) { ForEach(camera.modes) { m in Text(m.label).tag(m.id) } }.onChange(of:camera.mode) { _ in camera.configure() }; Text("Native microphone channels").font(.caption) }.disabled(camera.recording); HStack { ForEach(Array(camera.levels.enumerated()),id:\.offset) { item in VStack { Text("CH \(item.offset+1)").font(.caption); ProgressView(value:Double(min(1,item.element))).tint(.green) } } }; HStack { Text(camera.status).font(.caption); Spacer(); Button(camera.recording ? "Stop recording" : "Record") { camera.toggle() }.keyboardShortcut("r", modifiers: [.command]).buttonStyle(.borderedProminent).tint(.red).disabled(!camera.ready && !camera.recording); Button("Review / Trim") { editing = true }.disabled(camera.lastURL == nil || camera.recording) } }.padding().sheet(isPresented:$editing) { if let url = camera.lastURL { Review(url:url) } }.onReceive(clock) { _ in if playing && showPrompter { offset += speed * 0.03 } }.onChange(of: camera.recording) { active in if showPrompter { playing = active } } }
+struct ContentView: View {
+ @ObservedObject var camera: Camera
+ @AppStorage("frame.mirrorPreview") var mirrorPreview = false
+ @AppStorage("frame.portrait") var portrait = true
+ @AppStorage("frame.square") var square = false
+ @AppStorage("frame.fourFive") var fourFive = false
+ @AppStorage("frame.thirds") var thirds = true
+ @AppStorage("frame.prompterSpeed") var speed = 35.0
+ @AppStorage("frame.prompterSize") var fontSize = 30.0
+ @AppStorage("frame.prompterMirror") var mirror = false
+ @State var editing = false
+ @State var showPrompter = false
+ @State var script = "Paste your talking-head script here."
+ @State var playing = false
+ @State var offset = 0.0
+ let clock = Timer.publish(every: 0.03, on: .main, in: .common).autoconnect()
+ let accent = Color(red:0.68,green:0.40,blue:1)
+ var body: some View {
+ VStack(spacing:0) {
+ HStack {
+ Image(systemName:"viewfinder").font(.system(size:28,weight:.semibold)).foregroundStyle(accent)
+ Text("frame.").font(.system(size:28,weight:.bold))
+ Text("CREATOR STUDIO").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+ Spacer()
+ Label("Local recording",systemImage:"internaldrive").font(.caption).foregroundStyle(.secondary)
+ Button("Review / Trim") { editing = true }.disabled(camera.lastURL == nil || camera.recording)
+ }.padding(16)
+ Divider()
+ HStack(spacing:0) {
+ VStack(spacing:12) {
+ ZStack(alignment:.topLeading) {
+ Color.black
+ Preview(session:camera.session).scaleEffect(x:mirrorPreview ? -1 : 1,y:1)
+ GeometryReader { g in
+ let w = g.size.width; let h = g.size.height
+ if thirds { Path { p in for i in 1...2 { let x = w*CGFloat(i)/3; let y = h*CGFloat(i)/3; p.move(to:CGPoint(x:x,y:0)); p.addLine(to:CGPoint(x:x,y:h)); p.move(to:CGPoint(x:0,y:y)); p.addLine(to:CGPoint(x:w,y:y)) } }.stroke(.white.opacity(0.35),lineWidth:1) }
+ if portrait { guide("9:16",ratio:9/16,color:.yellow,w:w,h:h) }
+ if square { guide("1:1",ratio:1,color:.cyan,w:w,h:h) }
+ if fourFive { guide("4:5",ratio:4/5,color:.green,w:w,h:h) }
+ }.allowsHitTesting(false)
+ if showPrompter { VStack { prompter; Spacer(minLength:0) }.frame(maxWidth:.infinity).padding(.top,30) }
+ HStack {
+ Text(camera.modes.first(where:{$0.id == camera.mode})?.label ?? "Camera").font(.caption.monospaced())
+ Spacer()
+ TimelineView(.periodic(from:.now,by:1)) { context in
+ let seconds = max(0,Int(camera.recordingSince.map { context.date.timeIntervalSince($0) } ?? 0))
+ Text(String(format:"%02d:%02d:%02d",seconds/3600,(seconds/60)%60,seconds%60)).font(.system(.body,design:.monospaced)).foregroundStyle(camera.recording ? Color.red : Color.white)
+ }
+ }.padding(8).background(.black.opacity(0.65))
+ }.aspectRatio(16/9,contentMode:.fit).clipShape(RoundedRectangle(cornerRadius:10))
+ HStack {
+ Toggle("Mirror",isOn:$mirrorPreview); Toggle("Thirds",isOn:$thirds); Toggle("9:16",isOn:$portrait); Toggle("1:1",isOn:$square); Toggle("4:5",isOn:$fourFive)
+ }.toggleStyle(.checkbox)
+ if showPrompter { prompterControls }
+ Spacer(minLength:0)
+ HStack(spacing:24) {
+ Button { showPrompter.toggle() } label: { Label("Prompter",systemImage:"text.aligncenter") }
+ Button { camera.toggle() } label: {
+ HStack { Image(systemName:camera.recording ? "stop.circle.fill" : "record.circle").font(.system(size:34)); Text(camera.recording ? "Stop" : "Record").font(.headline) }.padding(8)
+ }.buttonStyle(.borderedProminent).tint(.red).keyboardShortcut("r",modifiers:[.command]).disabled(!camera.ready && !camera.recording)
+ Button { if let url = camera.lastURL { NSWorkspace.shared.activateFileViewerSelecting([url]) } } label: { Label("Reveal take",systemImage:"folder") }.disabled(camera.lastURL == nil || camera.recording)
+ }.padding(.vertical,8)
+ }.padding(18).frame(maxWidth:.infinity,maxHeight:.infinity)
+ Divider()
+ ScrollView {
+ VStack(alignment:.leading,spacing:16) {
+ Text("CAMERA").font(.caption.weight(.bold)).foregroundStyle(accent)
+ VStack(alignment:.leading,spacing:10) {
+ Picker("Device",selection:$camera.video) { ForEach(camera.cameras,id:\.uniqueID) { Text($0.localizedName).tag($0.uniqueID) } }.onChange(of:camera.video) { _ in camera.refreshModes(); camera.configure() }
+ Picker("Format",selection:$camera.mode) { ForEach(camera.modes) { Text($0.label).tag($0.id) } }.onChange(of:camera.mode) { _ in camera.configure() }
+ }.disabled(camera.recording)
+ Divider()
+ Text("AUDIO").font(.caption.weight(.bold)).foregroundStyle(accent)
+ Picker("Mic",selection:$camera.audio) { Text("None").tag(""); ForEach(camera.microphones,id:\.uniqueID) { Text($0.localizedName).tag($0.uniqueID) } }.onChange(of:camera.audio) { _ in camera.configure() }.disabled(camera.recording)
+ Text("Native microphone channels").font(.caption).foregroundStyle(.secondary)
+ if camera.levels.isEmpty { Text("Waiting for audio signal…").font(.caption).foregroundStyle(.secondary) }
+ ForEach(Array(camera.levels.enumerated()),id:\.offset) { item in meter(channel:item.offset+1,peak:item.element) }
+ HStack { Text("−60"); Spacer(); Text("−30"); Spacer(); Text("−12"); Spacer(); Text("0 dB") }.font(.caption2.monospaced()).foregroundStyle(.secondary)
+ Divider()
+ Text("STORAGE").font(.caption.weight(.bold)).foregroundStyle(accent)
+ TimelineView(.periodic(from:.now,by:5)) { _ in
+ let values = try? camera.saveFolder.resourceValues(forKeys:[.volumeAvailableCapacityKey])
+ if let bytes = values?.volumeAvailableCapacity { Text(ByteCountFormatter.string(fromByteCount:Int64(bytes),countStyle:.file)+" available").font(.caption.monospaced()) } else { Text("Capacity unavailable").font(.caption) }
+ }
+ Text(camera.saveFolder.path).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
+ }.padding(16)
+ }.frame(width:285).background(Color.white.opacity(0.035))
+ }
+ Divider()
+ HStack { Circle().fill(camera.recording ? Color.red : camera.ready ? Color.green : Color.orange).frame(width:8,height:8); Text(camera.status).font(.caption); Spacer(); Text("Native AVFoundation").font(.caption2).foregroundStyle(.secondary) }.padding(12)
+ }.background(Color(red:0.075,green:0.075,blue:0.095)).preferredColorScheme(.dark)
+ .sheet(isPresented:$editing) { if let url = camera.lastURL { Review(url:url) } }
+ .onReceive(clock) { _ in if playing && showPrompter { offset += speed*0.03 } }
+ .onChange(of:camera.recording) { active in if showPrompter { playing = active } }
+ }
+ func meter(channel:Int,peak:Float) -> some View {
+ let db = max(-60.0,20*log10(Double(max(peak,0.000001))))
+ return VStack(alignment:.leading,spacing:4) {
+ HStack { Text("CH \(channel)"); Spacer(); Text(String(format:"%.1f dBFS",db)); if peak >= 0.999 { Text("CLIP").foregroundStyle(.red) } }.font(.caption.monospaced())
+ GeometryReader { g in ZStack(alignment:.leading) { Capsule().fill(Color.white.opacity(0.09)); Capsule().fill(LinearGradient(colors:[.green,.yellow,.red],startPoint:.leading,endPoint:.trailing)).frame(width:g.size.width).mask(alignment:.leading) { Rectangle().frame(width:g.size.width*CGFloat(min(1,max(0,(db+60)/60)))) } } }.frame(height:8)
+ }
+ }
  var prompter: some View { GeometryReader { geo in Text(script).font(.system(size: fontSize, weight: .medium)).foregroundColor(.white).multilineTextAlignment(.center).frame(width: geo.size.width).fixedSize(horizontal: false, vertical: true).scaleEffect(x: mirror ? -1 : 1, y: 1).offset(y: 45 - offset) }.frame(width: 420, height: 150).background(.black.opacity(0.65)).clipped().allowsHitTesting(false) }
  var prompterControls: some View { VStack { TextEditor(text: $script).font(.body).frame(height: 80).onChange(of: script) { _ in offset = 0 }; HStack { Button(playing ? "Pause" : "Play") { playing.toggle() }; Button("Reset") { offset = 0; playing = false }; Text("Speed"); Slider(value: $speed, in: 10...120); Text("Size"); Slider(value: $fontSize, in: 18...54); Toggle("Mirror", isOn: $mirror) } } }
  func guide(_ name:String, ratio:CGFloat,color:Color,w:CGFloat,h:CGFloat) -> some View { let width = min(w,h*ratio); let height = min(h,w/ratio); return ZStack(alignment:.topLeading) { Rectangle().strokeBorder(color,lineWidth:2); Text(name).font(.caption.bold()).padding(4).background(.black.opacity(0.7)).foregroundColor(color) }.frame(width:width,height:height).position(x:w/2,y:h/2) }
