@@ -30,7 +30,7 @@ final class Camera: NSObject, ObservableObject, AVCaptureFileOutputRecordingDele
  private func generation() -> Int { effectsLock.lock(); defer { effectsLock.unlock() }; return previewGeneration }
  private func currentEffect() -> (enabled:Bool,strength:Double,feather:Double) { effectsLock.lock(); defer { effectsLock.unlock() }; return effectConfig }
  @Published var cameras: [AVCaptureDevice] = []; @Published var microphones: [AVCaptureDevice] = []; @Published var video = ""; @Published var audio = ""; @Published var status = "Choose a camera"; @Published var recording = false
- @Published var modes: [CameraMode] = []; @Published var mode = 0; @Published var channel = 1; @Published var levels: [Float] = []; @Published var lastURL: URL?; @Published var ready = false
+ @Published var modes: [CameraMode] = []; @Published var mode = 0; @Published var channel = 1; @Published var levels: [Float] = []; @Published var lastURL: URL? = UserDefaults.standard.url(forKey:"frame.lastTake").flatMap { FileManager.default.fileExists(atPath:$0.path) ? $0 : nil } { didSet { UserDefaults.standard.set(lastURL,forKey:"frame.lastTake") } }; @Published var ready = false
  @Published var activeFormatLabel = "Checking camera…"
  @Published var recordingSince: Date?; @Published var saveFolder = UserDefaults.standard.url(forKey:"frame.saveFolder") ?? FileManager.default.homeDirectoryForCurrentUser
  private var target: URL?; private var wantsAudio = true; private var meterTime = Date.distantPast; private var meterTimer: DispatchSourceTimer?
@@ -205,7 +205,7 @@ struct ContentView: View {
  Spacer()
  Toggle("Focus mode",isOn:$focusMode).toggleStyle(.checkbox)
  Label("Local recording",systemImage:"internaldrive").font(.caption).foregroundStyle(.secondary)
- Button("Review / Trim") { editing = true }.disabled(camera.lastURL == nil || camera.recording)
+ Button("Review / Trim") { editing = true }.disabled(camera.lastURL == nil || camera.recording || camera.processingEffect)
  }.padding(16)
  Divider()
  HStack(spacing:0) {
@@ -416,8 +416,21 @@ struct ContentView: View {
  func guide(_ name:String, ratio:CGFloat,color:Color,w:CGFloat,h:CGFloat) -> some View { let width = min(w,h*ratio); let height = min(h,w/ratio); return ZStack(alignment:.topLeading) { Rectangle().strokeBorder(color,lineWidth:2); Text(name).font(.caption.bold()).padding(4).background(.black.opacity(0.7)).foregroundColor(color) }.frame(width:width,height:height).position(x:w/2,y:h/2) }
 }
 
+struct NativeReviewPlayer: NSViewRepresentable {
+ let player: AVPlayer
+ func makeNSView(context: Context) -> AVPlayerView {
+ let view = AVPlayerView()
+ view.controlsStyle = .inline
+ view.player = player
+ return view
+ }
+ func updateNSView(_ view: AVPlayerView, context: Context) {
+ if view.player !== player { view.player = player }
+ }
+}
+
 struct Review: View {
  let url: URL; @Environment(\.dismiss) var dismiss; @State var player = AVPlayer(); @State var start = 0.0; @State var end = 1.0; @State var duration = 1.0; @State var status = ""; @State var exporting = false
- var body: some View { VStack { VideoPlayer(player:player).frame(width:640,height:360); Text("In: \(start,specifier:"%.2f") s"); Slider(value:$start,in:0...duration); Text("Out: \(end,specifier:"%.2f") s"); Slider(value:$end,in:0...duration); HStack { Button("Preview in point") { player.seek(to:CMTime(seconds:start,preferredTimescale:600)) }; Button("Export trimmed copy") { export() }.disabled(exporting || end <= start); Button("Done") { dismiss() }.disabled(exporting) }; Text(status) }.padding().onAppear { let asset = AVURLAsset(url:url); player.replaceCurrentItem(with:AVPlayerItem(asset:asset)); let d = asset.duration.seconds; if d.isFinite && d > 0 { duration = d; end = d } }.onDisappear { player.pause() } }
+ var body: some View { VStack { NativeReviewPlayer(player:player).frame(width:640,height:360); Text("In: \(start,specifier:"%.2f") s"); Slider(value:$start,in:0...duration); Text("Out: \(end,specifier:"%.2f") s"); Slider(value:$end,in:0...duration); HStack { Button("Preview in point") { player.seek(to:CMTime(seconds:start,preferredTimescale:600)) }; Button("Export trimmed copy") { export() }.disabled(exporting || end <= start); Button("Done") { dismiss() }.disabled(exporting) }; Text(status) }.padding().onAppear { let asset = AVURLAsset(url:url); player.replaceCurrentItem(with:AVPlayerItem(asset:asset)); let d = asset.duration.seconds; if d.isFinite && d > 0 { duration = d; end = d } }.onDisappear { player.pause() } }
  func export() { let panel = NSSavePanel(); panel.nameFieldStringValue = "Trimmed-"+url.lastPathComponent; panel.allowedContentTypes = [.quickTimeMovie]; guard panel.runModal() == .OK, let dest = panel.url, dest != url else { return }; guard let exporter = AVAssetExportSession(asset:AVURLAsset(url:url),presetName:AVAssetExportPresetPassthrough) else { status = "Cannot export"; return }; exporter.outputURL = dest; exporter.outputFileType = .mov; exporter.timeRange = CMTimeRange(start:CMTime(seconds:start,preferredTimescale:600),duration:CMTime(seconds:end-start,preferredTimescale:600)); exporting = true; exporter.exportAsynchronously { DispatchQueue.main.async { exporting = false; status = exporter.status == .completed ? "Saved trimmed copy" : exporter.error?.localizedDescription ?? "Export failed" } } }
 }
