@@ -32,7 +32,16 @@ final class Camera: NSObject, ObservableObject, AVCaptureFileOutputRecordingDele
  @Published var cameras: [AVCaptureDevice] = []; @Published var microphones: [AVCaptureDevice] = []; @Published var video = ""; @Published var audio = ""; @Published var status = "Choose a camera"; @Published var recording = false
  @Published var modes: [CameraMode] = []; @Published var mode = 0; @Published var channel = 1; @Published var levels: [Float] = []; @Published var lastURL: URL? = UserDefaults.standard.url(forKey:"frame.lastTake").flatMap { FileManager.default.fileExists(atPath:$0.path) ? $0 : nil } { didSet { UserDefaults.standard.set(lastURL,forKey:"frame.lastTake") } }; @Published var ready = false
  @Published var activeFormatLabel = "Checking camera…"
- @Published var recordingSince: Date?; @Published var saveFolder = UserDefaults.standard.url(forKey:"frame.saveFolder") ?? FileManager.default.homeDirectoryForCurrentUser
+ @Published var recordingSince: Date?
+ @Published var saveFolder = UserDefaults.standard.url(forKey:"frame.saveFolder") ?? FileManager.default.homeDirectoryForCurrentUser { didSet { publishRecordingFolder() } }
+ private func publishRecordingFolder() {
+ let root = URL(fileURLWithPath:NSHomeDirectory()).appendingPathComponent("Library/Application Support/Frame")
+ do {
+ try FileManager.default.createDirectory(at:root,withIntermediateDirectories:true)
+ let data = try JSONEncoder().encode(["path":saveFolder.path])
+ try data.write(to:root.appendingPathComponent("recording-folder.json"),options:.atomic)
+ } catch { NSLog("Frame recording folder sync: %@",error.localizedDescription) }
+ }
  private var target: URL?; private var wantsAudio = true; private var meterTime = Date.distantPast; private var meterTimer: DispatchSourceTimer?
  override init() { super.init(); Task { @MainActor in
  let v = await AVCaptureDevice.requestAccess(for: .video); let a = await AVCaptureDevice.requestAccess(for: .audio)
@@ -41,7 +50,7 @@ final class Camera: NSObject, ObservableObject, AVCaptureFileOutputRecordingDele
  microphones = a ? AVCaptureDevice.devices(for: .audio) : []; video = cameras.first(where: {$0.localizedName.lowercased().contains("iphone")})?.uniqueID ?? cameras.first?.uniqueID ?? ""; audio = microphones.first(where: {$0.localizedName.lowercased().contains("scarlett")})?.uniqueID ?? microphones.first?.uniqueID ?? ""; let defaults = UserDefaults.standard
  if let saved = defaults.string(forKey:"frame.camera"), cameras.contains(where: {$0.uniqueID == saved}) { video = saved }
  if let saved = defaults.string(forKey:"frame.mic"), saved.isEmpty || microphones.contains(where: {$0.uniqueID == saved}) { audio = saved }
- refreshModes(); configure(); startMeters()
+ publishRecordingFolder(); refreshModes(); configure(); startMeters()
  } }
  private func startMeters() {
  queue.async {
