@@ -104,11 +104,15 @@ final class Camera: NSObject, ObservableObject, AVCaptureFileOutputRecordingDele
  let d = v.map { CMVideoFormatDescriptionGetDimensions($0.activeFormat.formatDescription) }; let actualFPS = v.map { 1 / $0.activeVideoMinFrameDuration.seconds } ?? 0; let matches = m.map { requested in let dimensions = CMVideoFormatDescriptionGetDimensions(requested.format.formatDescription); return d?.width == dimensions.width && d?.height == dimensions.height && abs(actualFPS-requested.fps)<0.05 } ?? false; let ok = videoOK && audioOK && self.movie.connection(with:.video) != nil && (a == nil || self.movie.connection(with:.audio) != nil)
  DispatchQueue.main.async { self.levels = []; self.ready = ok && problem.isEmpty; self.status = !ok ? "Camera or microphone unavailable" : (!problem.isEmpty ? problem : d.map { (matches ? "Active camera: " : "Camera adjusted format — recording available: ") + "\($0.width) × \($0.height) · " + String(format:"%.3f fps",actualFPS) } ?? "No camera") }
  } }
- func toggle() {
+ func toggle(destination: URL? = nil) {
  if recording { queue.async { self.stopPending=true; if self.movie.isRecording { self.movie.stopRecording() } }; return }
  guard ready && !processingEffect else { return }
+ let url: URL
+ if let destination = destination { url = destination }
+ else {
  let panel = NSSavePanel(); panel.directoryURL = saveFolder; panel.nameFieldStringValue = "Frame-\(Int(Date().timeIntervalSince1970)).mov"; panel.allowedContentTypes = [.quickTimeMovie]
- guard panel.runModal() == .OK, let url = panel.url else { return }
+ guard panel.runModal() == .OK, let chosen = panel.url else { return }; url=chosen
+ }
  saveFolder = url.deletingLastPathComponent(); UserDefaults.standard.set(saveFolder,forKey:"frame.saveFolder"); recording = true; status = "Starting recording…"
  queue.async {
  guard let videoConnection = self.movie.connection(with:.video), videoConnection.isActive,
@@ -155,6 +159,13 @@ struct ContentView: View {
  @AppStorage("frame.prompterSpeed") var speed = 35.0
  @AppStorage("frame.prompterSize") var fontSize = 30.0
  @AppStorage("frame.prompterMirror") var mirror = false
+ @AppStorage("frame.autoNames") var autoNames = false
+ @AppStorage("frame.projectName") var projectName = "Project"
+ @AppStorage("frame.shotNumber") var shotNumber = 1
+ @AppStorage("frame.countdown") var countdown = 0
+ @AppStorage("frame.focusMode") var focusMode = false
+ @State private var remaining = 0
+ @State private var countdownTask: Task<Void,Never>?
  @State var editing = false
  @State var bokeh = false
  @AppStorage("frame.bokehStrength") var bokehStrength = 18.0
@@ -172,6 +183,7 @@ struct ContentView: View {
  Text("frame.").font(.system(size:28,weight:.bold))
  Text("CREATOR STUDIO").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
  Spacer()
+ Toggle("Focus mode",isOn:$focusMode).toggleStyle(.checkbox)
  Label("Local recording",systemImage:"internaldrive").font(.caption).foregroundStyle(.secondary)
  Button("Review / Trim") { editing = true }.disabled(camera.lastURL == nil || camera.recording)
  }.padding(16)
@@ -189,6 +201,7 @@ struct ContentView: View {
  if square { guide("1:1",ratio:1,color:.cyan,w:w,h:h) }
  if fourFive { guide("4:5",ratio:4/5,color:.green,w:w,h:h) }
  }.allowsHitTesting(false)
+ if remaining > 0 { Text("\(remaining)").font(.system(size:96,weight:.bold,design:.rounded)).foregroundStyle(.white).shadow(radius:8).frame(maxWidth:.infinity,maxHeight:.infinity).allowsHitTesting(false) }
  if showPrompter { VStack { prompter; Spacer(minLength:0) }.frame(maxWidth:.infinity).padding(.top,30) }
  HStack {
  Text(camera.modes.first(where:{$0.id == camera.mode})?.label ?? "Camera").font(.caption.monospaced())
@@ -206,12 +219,13 @@ struct ContentView: View {
  Spacer(minLength:0)
  HStack(spacing:24) {
  Button { showPrompter.toggle() } label: { Label("Prompter",systemImage:"text.aligncenter") }
- Button { camera.toggle() } label: {
- HStack { Image(systemName:camera.recording ? "stop.circle.fill" : "record.circle").font(.system(size:34)); Text(camera.recording ? "Stop" : "Record").font(.headline) }.padding(8)
+ Button { recordAction() } label: {
+ HStack { Image(systemName:camera.recording ? "stop.circle.fill" : "record.circle").font(.system(size:34)); Text(camera.recording ? "Stop" : remaining > 0 ? "Cancel (\(remaining))" : "Record").font(.headline) }.padding(8)
  }.buttonStyle(.borderedProminent).tint(.red).keyboardShortcut("r",modifiers:[.command]).disabled((!camera.ready && !camera.recording) || camera.processingEffect)
  Button { if let url = camera.lastURL { NSWorkspace.shared.activateFileViewerSelecting([url]) } } label: { Label("Reveal take",systemImage:"folder") }.disabled(camera.lastURL == nil || camera.recording)
  }.padding(.vertical,8)
  }.padding(18).frame(maxWidth:.infinity,maxHeight:.infinity)
+ if !(focusMode && (camera.recording || remaining > 0)) {
  Divider()
  ScrollView {
  VStack(alignment:.leading,spacing:16) {
@@ -234,6 +248,11 @@ struct ContentView: View {
  }
 
  Divider()
+ Text("RECORDING").font(.caption.weight(.bold)).foregroundStyle(accent)
+ Picker("Countdown (auto names)",selection:$countdown) { Text("Off").tag(0); Text("3 seconds").tag(3); Text("5 seconds").tag(5) }.disabled(camera.recording || remaining > 0)
+ Toggle("Automatic take names",isOn:$autoNames).disabled(camera.recording || remaining > 0)
+ if autoNames { TextField("Project",text:$projectName); Stepper("Shot \(shotNumber)",value:$shotNumber,in:1...9999); Button("Choose recording folder") { let p=NSOpenPanel(); p.canChooseDirectories=true; p.canChooseFiles=false; p.directoryURL=camera.saveFolder; if p.runModal() == .OK, let u=p.url { camera.saveFolder=u; UserDefaults.standard.set(u,forKey:"frame.saveFolder") } }.disabled(camera.recording || remaining > 0) }
+ Divider()
  Text("STORAGE").font(.caption.weight(.bold)).foregroundStyle(accent)
  TimelineView(.periodic(from:.now,by:5)) { _ in
  let values = try? camera.saveFolder.resourceValues(forKeys:[.volumeAvailableCapacityKey])
@@ -243,6 +262,7 @@ struct ContentView: View {
  }.padding(16)
  }.frame(width:285).background(Color.white.opacity(0.035))
  }
+ }
  Divider()
  HStack { Circle().fill(camera.recording ? Color.red : camera.ready ? Color.green : Color.orange).frame(width:8,height:8); Text(camera.status).font(.caption); Spacer(); Text("Native AVFoundation").font(.caption2).foregroundStyle(.secondary) }.padding(12)
  }.background(Color(red:0.075,green:0.075,blue:0.095)).preferredColorScheme(.dark)
@@ -251,7 +271,37 @@ struct ContentView: View {
  .onChange(of:bokehStrength) { _ in camera.setEffect(bokeh,bokehStrength,bokehFeather) }
  .onChange(of:bokehFeather) { _ in camera.setEffect(bokeh,bokehStrength,bokehFeather) }
  .onReceive(clock) { _ in if playing && showPrompter { offset += speed*0.03 } }
- .onChange(of:camera.recording) { active in if showPrompter { playing = active } }
+ .onChange(of:camera.recording) { active in if showPrompter { if active { offset=0 }; playing = active } }
+ .onDisappear { countdownTask?.cancel() }
+ }
+ private func recordAction() {
+ if camera.recording { camera.toggle(); return }
+ if remaining > 0 { countdownTask?.cancel(); remaining=0; return }
+ guard camera.ready && !camera.processingEffect else { return }
+ if countdown == 0 || !autoNames { beginTake(); return }
+ remaining=countdown
+ countdownTask=Task { @MainActor in
+ while remaining > 0 {
+ do { try await Task.sleep(nanoseconds:1_000_000_000) } catch { return }
+ guard !Task.isCancelled else { return }
+ remaining -= 1
+ }
+ beginTake()
+ }
+ }
+ private func beginTake() {
+ guard camera.ready && !camera.recording && !camera.processingEffect else { return }
+ guard autoNames else { camera.toggle(); return }
+ let safe = projectName.components(separatedBy:CharacterSet.alphanumerics.inverted).filter{ !$0.isEmpty }.joined(separator:"_")
+ let prefix = (safe.isEmpty ? "Project" : String(safe.prefix(80))) + String(format:"_Shot_%02d",shotNumber)
+ var take=1
+ while take <= 99999 {
+ let url=camera.saveFolder.appendingPathComponent(prefix+String(format:"_Take_%02d.mov",take))
+ let rendered=url.deletingPathExtension().appendingPathExtension("bokeh.mov")
+ if !FileManager.default.fileExists(atPath:url.path) && !FileManager.default.fileExists(atPath:rendered.path) { camera.toggle(destination:url); return }
+ take += 1
+ }
+ camera.status="No available take filename"
  }
  func meter(peak:Float) -> some View {
  let db = max(-60.0,20*log10(Double(max(peak,0.000001))))
