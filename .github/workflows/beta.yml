@@ -27,26 +27,28 @@ jobs:
           bash build.sh
           codesign --verify --deep --strict Frame.app
           plutil -lint Frame.app/Contents/Info.plist
+          test -s Frame.app/Contents/Resources/FrameIcon.icns
+          cmp Resources/FrameIcon.icns Frame.app/Contents/Resources/FrameIcon.icns
       - name: Package
         run: |
           mkdir -p staging
           cp -R Frame.app staging/
           ln -s /Applications staging/Applications
-          hdiutil create -volname Frame -srcfolder staging -format UDZO Frame-0.4.0-beta.dmg
-          hdiutil verify Frame-0.4.0-beta.dmg
-          shasum -a 256 Frame-0.4.0-beta.dmg > SHA256SUMS.txt
+          hdiutil create -volname Frame -srcfolder staging -format UDZO Frame-0.4.0-beta.2.dmg
+          hdiutil verify Frame-0.4.0-beta.2.dmg
+          shasum -a 256 Frame-0.4.0-beta.2.dmg > SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
           name: Frame-beta
           path: |
-            Frame-0.4.0-beta.dmg
+            Frame-0.4.0-beta.2.dmg
             SHA256SUMS.txt
       - name: Publish prerelease
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh release view v0.4.0-beta >/dev/null 2>&1; then
+          if gh release view v0.4.0-beta.2 >/dev/null 2>&1; then
             echo "Release already exists; refusing to replace published binaries."
             exit 1
           fi
-          gh release create v0.4.0-beta Frame-0.4.0-beta.dmg SHA256SUMS.txt --target "$GITHUB_SHA" --prerelease --title "Frame 0.4.0 Public Beta" --notes "Experimental macOS beta. Ad-hoc signed, not Apple notarized. Built for the runner architecture; vendor camera SDK excluded. Camera and microphone behavior depends on hardware. MCP setup is optional and documented in the source repository."
+          gh release create v0.4.0-beta.2 Frame-0.4.0-beta.2.dmg SHA256SUMS.txt --target "$GITHUB_SHA" --prerelease --title "Frame 0.4.0 Public Beta 2" --notes "Official Frame icon included. Native recording, teleprompter, Markdown scenes, automatic take naming, cinematic bokeh and optional MCP production tools. Experimental macOS beta. Ad-hoc signed, not Apple notarized. Built for the runner architecture; vendor camera SDK excluded. Camera and microphone behavior depends on hardware. MCP setup is optional and documented in the source repository."
