@@ -19,6 +19,7 @@ struct LinkInspector: View {
  if !values.isEmpty {
  VStack(alignment:.leading,spacing:8) {
  if values["ae"] != nil { mode("Auto exposure","ae") }
+ Group {
  if values["iso"] != nil {
  Picker("ISO",selection:$iso) { ForEach(["100","125","160","200","250","320","400","500","640","800","1000","1250","1600","2000","2500","3200"],id:\.self) { Text($0).tag($0) } }
  Button("Apply ISO") { run(["iso",iso]) }.disabled(values["ae"] != "0" || values["hdr"] == "1")
@@ -27,6 +28,7 @@ struct LinkInspector: View {
  Picker("Shutter (SDK units)",selection:$shutter) { ForEach(speeds.split(separator:",").map(String.init),id:\.self) { Text($0).tag($0) } }
  Button("Apply shutter") { run(["shutter",shutter]) }.disabled(values["ae"] != "0" || values["hdr"] == "1" || shutter.isEmpty)
  }
+ }.disabled(values["ae"] != "0" || values["hdr"] == "1")
  if values["awb"] != nil { mode("Auto white balance","awb") }
  if values["wbMin"] != nil { numeric("White balance (K)",key:"wb",value:$wb).disabled(values["awb"] != "0") }
  if values["af"] != nil { mode("Autofocus","af") }
