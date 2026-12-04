@@ -11,9 +11,16 @@ struct CameraMode: Identifiable {
  let id: Int; let format: AVCaptureDevice.Format; let fps: Double; let duration: CMTime
  var label: String { let d = CMVideoFormatDescriptionGetDimensions(format.formatDescription); return "\(d.width) × \(d.height) · \(String(format: fps.rounded() == fps ? "%.0f" : "%.3f",fps)) fps" }
 }
-final class Camera: NSObject, ObservableObject, AVCaptureFileOutputRecordingDelegate, AVCaptureAudioDataOutputSampleBufferDelegate {
+final class Camera: NSObject, ObservableObject, AVCaptureFileOutputRecordingDelegate, AVCaptureAudioDataOutputSampleBufferDelegate, AVCaptureVideoDataOutputSampleBufferDelegate {
  let session = AVCaptureSession(); let queue = DispatchQueue(label: "frame.capture")
  let movie = AVCaptureMovieFileOutput(); let ao = AVCaptureAudioDataOutput()
+ let effectsOutput = AVCaptureVideoDataOutput(); let effectsQueue = DispatchQueue(label:"frame.effects"); private let effectsLock = NSLock()
+ private var effectConfig = (enabled:false,strength:18.0,feather:3.0); private var lastEffectFrame = Date.distantPast
+ @Published var effectPreview: CGImage?; @Published var processingEffect = false
+ private var effectTake: (Double,Double)?
+ @available(macOS 12.0, *) private lazy var processor = BokehProcessor()
+ func setEffect(_ enabled:Bool,_ strength:Double,_ feather:Double) { effectsLock.lock(); effectConfig=(enabled,strength,feather); effectsLock.unlock(); if !enabled { effectPreview=nil }; queue.async { self.session.beginConfiguration(); if enabled && !self.session.outputs.contains(self.effectsOutput) { self.effectsOutput.alwaysDiscardsLateVideoFrames=true; self.effectsOutput.setSampleBufferDelegate(self,queue:self.effectsQueue); if self.session.canAddOutput(self.effectsOutput) { self.session.addOutput(self.effectsOutput) } } else if !enabled && self.session.outputs.contains(self.effectsOutput) { self.session.removeOutput(self.effectsOutput) }; self.session.commitConfiguration() } }
+ private func currentEffect() -> (enabled:Bool,strength:Double,feather:Double) { effectsLock.lock(); defer { effectsLock.unlock() }; return effectConfig }
  @Published var cameras: [AVCaptureDevice] = []; @Published var microphones: [AVCaptureDevice] = []; @Published var video = ""; @Published var audio = ""; @Published var status = "Choose a camera"; @Published var recording = false
  @Published var modes: [CameraMode] = []; @Published var mode = 0; @Published var channel = 1; @Published var levels: [Float] = []; @Published var lastURL: URL?; @Published var ready = false
  @Published var recordingSince: Date?; @Published var saveFolder = FileManager.default.homeDirectoryForCurrentUser
@@ -69,7 +76,7 @@ final class Camera: NSObject, ObservableObject, AVCaptureFileOutputRecordingDele
  } }
  func toggle() {
  if recording { queue.async { if self.movie.isRecording { self.movie.stopRecording() } }; return }
- guard ready else { return }
+ guard ready && !processingEffect else { return }
  let panel = NSSavePanel(); panel.nameFieldStringValue = "Frame-\(Int(Date().timeIntervalSince1970)).mov"; panel.allowedContentTypes = [.quickTimeMovie]
  guard panel.runModal() == .OK, let url = panel.url else { return }
  saveFolder = url.deletingLastPathComponent(); recording = true; status = "Starting recording…"
@@ -79,6 +86,7 @@ final class Camera: NSObject, ObservableObject, AVCaptureFileOutputRecordingDele
  DispatchQueue.main.async { self.recording = false; self.status = "Camera or microphone connection inactive" }; return
  }
  self.target = url
+ let config = self.currentEffect(); self.effectTake = config.enabled ? (config.strength,config.feather) : nil
  self.movie.startRecording(to:url, recordingDelegate:self)
  }
  }
@@ -87,7 +95,7 @@ final class Camera: NSObject, ObservableObject, AVCaptureFileOutputRecordingDele
  }
  func fileOutput(_ output: AVCaptureFileOutput, didFinishRecordingTo outputFileURL: URL, from connections: [AVCaptureConnection], error: Error?) {
  queue.async {
- let expectedAudio = self.wantsAudio; self.target = nil
+ let expectedAudio = self.wantsAudio; self.target = nil; let effect = self.effectTake; self.effectTake = nil
  let success = error == nil || ((error as NSError?)?.userInfo[AVErrorRecordingSuccessfullyFinishedKey] as? Bool == true)
  let asset = AVURLAsset(url:outputFileURL)
  let hasAudio = !asset.tracks(withMediaType:.audio).isEmpty
@@ -95,11 +103,13 @@ final class Camera: NSObject, ObservableObject, AVCaptureFileOutputRecordingDele
  self.recording = false; self.recordingSince = nil
  if !success { self.status = error?.localizedDescription ?? "Recording failed"; return }
  self.lastURL = outputFileURL
+ if let effect = effect, #available(macOS 12.0, *) { self.processingEffect=true; self.status="Rendering cinematic bokeh · original take retained"; let dest=outputFileURL.deletingPathExtension().appendingPathExtension("bokeh.mov"); self.effectsQueue.async { self.processor.export(source:outputFileURL,destination:dest,strength:effect.0,feather:effect.1) { error in DispatchQueue.main.async { self.processingEffect=false; if let error=error { self.status="Bokeh export failed: "+error.localizedDescription+" · original retained" } else { let audioOK = !expectedAudio || !AVURLAsset(url:dest).tracks(withMediaType:.audio).isEmpty; if audioOK { self.lastURL=dest; self.status="Saved cinematic take · original retained" } else { self.status="Bokeh export missing audio · original retained" } } } } }; return }
  self.status = expectedAudio && !hasAudio ? "WARNING: saved video has no audio track" : "Saved \(outputFileURL.lastPathComponent)" + (hasAudio ? " · audio verified" : " · video only")
  }
  }
  }
  func captureOutput(_ output: AVCaptureOutput, didOutput sample: CMSampleBuffer, from connection: AVCaptureConnection) {
+ if output === effectsOutput { let config=currentEffect(); if config.enabled, #available(macOS 12.0, *), Date().timeIntervalSince(lastEffectFrame)>0.12, let buffer=CMSampleBufferGetImageBuffer(sample) { lastEffectFrame=Date(); let image=processor.preview(buffer,strength:config.strength,feather:config.feather); DispatchQueue.main.async { if self.currentEffect().enabled { self.effectPreview=image } } }; return }
  guard output === ao, let desc = CMSampleBufferGetFormatDescription(sample), let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(desc) else { return }; let fmt = asbd.pointee; let n = CMSampleBufferGetNumSamples(sample); let channels = Int(fmt.mChannelsPerFrame); guard n > 0, channels > 0, fmt.mFormatID == kAudioFormatLinearPCM else { return }
  guard let sourceFormat = AVAudioFormat(streamDescription:asbd), let pcm = AVAudioPCMBuffer(pcmFormat:sourceFormat,frameCapacity:AVAudioFrameCount(n)) else { return }; pcm.frameLength = AVAudioFrameCount(n); guard CMSampleBufferCopyPCMDataIntoAudioBufferList(sample,at:0,frameCount:Int32(n),into:pcm.mutableAudioBufferList) == noErr else { return }
  let buffers = UnsafeMutableAudioBufferListPointer(pcm.mutableAudioBufferList); let interleaved = sourceFormat.isInterleaved
@@ -120,6 +130,9 @@ struct ContentView: View {
  @AppStorage("frame.prompterSize") var fontSize = 30.0
  @AppStorage("frame.prompterMirror") var mirror = false
  @State var editing = false
+ @State var bokeh = false
+ @AppStorage("frame.bokehStrength") var bokehStrength = 18.0
+ @AppStorage("frame.bokehFeather") var bokehFeather = 3.0
  @State var showPrompter = false
  @State var script = "Paste your talking-head script here."
  @State var playing = false
@@ -142,6 +155,7 @@ struct ContentView: View {
  ZStack(alignment:.topLeading) {
  Color.black
  Preview(session:camera.session).scaleEffect(x:mirrorPreview ? -1 : 1,y:1)
+ if bokeh, let image=camera.effectPreview { Image(decorative:image,scale:1).resizable().aspectRatio(contentMode:.fit).scaleEffect(x:mirrorPreview ? -1 : 1,y:1) }
  GeometryReader { g in
  let w = g.size.width; let h = g.size.height
  if thirds { Path { p in for i in 1...2 { let x = w*CGFloat(i)/3; let y = h*CGFloat(i)/3; p.move(to:CGPoint(x:x,y:0)); p.addLine(to:CGPoint(x:x,y:h)); p.move(to:CGPoint(x:0,y:y)); p.addLine(to:CGPoint(x:w,y:y)) } }.stroke(.white.opacity(0.35),lineWidth:1) }
@@ -168,7 +182,7 @@ struct ContentView: View {
  Button { showPrompter.toggle() } label: { Label("Prompter",systemImage:"text.aligncenter") }
  Button { camera.toggle() } label: {
  HStack { Image(systemName:camera.recording ? "stop.circle.fill" : "record.circle").font(.system(size:34)); Text(camera.recording ? "Stop" : "Record").font(.headline) }.padding(8)
- }.buttonStyle(.borderedProminent).tint(.red).keyboardShortcut("r",modifiers:[.command]).disabled(!camera.ready && !camera.recording)
+ }.buttonStyle(.borderedProminent).tint(.red).keyboardShortcut("r",modifiers:[.command]).disabled((!camera.ready && !camera.recording) || camera.processingEffect)
  Button { if let url = camera.lastURL { NSWorkspace.shared.activateFileViewerSelecting([url]) } } label: { Label("Reveal take",systemImage:"folder") }.disabled(camera.lastURL == nil || camera.recording)
  }.padding(.vertical,8)
  }.padding(18).frame(maxWidth:.infinity,maxHeight:.infinity)
@@ -182,6 +196,9 @@ struct ContentView: View {
  }.disabled(camera.recording)
  Divider()
  if camera.cameras.first(where: {$0.uniqueID == camera.video})?.localizedName.lowercased().contains("link 2c") == true { LinkInspector().disabled(camera.recording); Divider() }
+ Text("BACKGROUND EFFECTS").font(.caption.weight(.bold)).foregroundStyle(accent)
+ VStack(alignment:.leading,spacing:8) { Toggle("Cinematic bokeh",isOn:$bokeh); Text("Blur strength"); Slider(value:$bokehStrength,in:2...45); Text("Edge softness"); Slider(value:$bokehFeather,in:0...12); Text("Experimental live preview · rendered after recording. Original retained.").font(.caption2).foregroundStyle(.secondary) }.disabled(camera.recording || camera.processingEffect)
+ Divider()
  Text("AUDIO").font(.caption.weight(.bold)).foregroundStyle(accent)
  Picker("Mic",selection:$camera.audio) { Text("None").tag(""); ForEach(camera.microphones,id:\.uniqueID) { Text($0.localizedName).tag($0.uniqueID) } }.onChange(of:camera.audio) { _ in camera.configure() }.disabled(camera.recording)
  Text("Native microphone channels").font(.caption).foregroundStyle(.secondary)
@@ -202,6 +219,9 @@ struct ContentView: View {
  HStack { Circle().fill(camera.recording ? Color.red : camera.ready ? Color.green : Color.orange).frame(width:8,height:8); Text(camera.status).font(.caption); Spacer(); Text("Native AVFoundation").font(.caption2).foregroundStyle(.secondary) }.padding(12)
  }.background(Color(red:0.075,green:0.075,blue:0.095)).preferredColorScheme(.dark)
  .sheet(isPresented:$editing) { if let url = camera.lastURL { Review(url:url) } }
+ .onChange(of:bokeh) { _ in camera.setEffect(bokeh,bokehStrength,bokehFeather) }
+ .onChange(of:bokehStrength) { _ in camera.setEffect(bokeh,bokehStrength,bokehFeather) }
+ .onChange(of:bokehFeather) { _ in camera.setEffect(bokeh,bokehStrength,bokehFeather) }
  .onReceive(clock) { _ in if playing && showPrompter { offset += speed*0.03 } }
  .onChange(of:camera.recording) { active in if showPrompter { playing = active } }
  }
