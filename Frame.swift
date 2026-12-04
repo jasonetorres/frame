@@ -31,6 +31,7 @@ final class Camera: NSObject, ObservableObject, AVCaptureFileOutputRecordingDele
  private func currentEffect() -> (enabled:Bool,strength:Double,feather:Double) { effectsLock.lock(); defer { effectsLock.unlock() }; return effectConfig }
  @Published var cameras: [AVCaptureDevice] = []; @Published var microphones: [AVCaptureDevice] = []; @Published var video = ""; @Published var audio = ""; @Published var status = "Choose a camera"; @Published var recording = false
  @Published var modes: [CameraMode] = []; @Published var mode = 0; @Published var channel = 1; @Published var levels: [Float] = []; @Published var lastURL: URL?; @Published var ready = false
+ @Published var activeFormatLabel = "Checking camera…"
  @Published var recordingSince: Date?; @Published var saveFolder = UserDefaults.standard.url(forKey:"frame.saveFolder") ?? FileManager.default.homeDirectoryForCurrentUser
  private var target: URL?; private var wantsAudio = true; private var meterTime = Date.distantPast; private var meterTimer: DispatchSourceTimer?
  override init() { super.init(); Task { @MainActor in
@@ -83,8 +84,8 @@ final class Camera: NSObject, ObservableObject, AVCaptureFileOutputRecordingDele
  modes = result.sorted { let a = CMVideoFormatDescriptionGetDimensions($0.format.formatDescription); let b = CMVideoFormatDescriptionGetDimensions($1.format.formatDescription); return a.width == b.width ? $0.fps < $1.fps : a.width > b.width }
  mode = modes.first(where: {$0.label == UserDefaults.standard.string(forKey:"frame.format."+video)})?.id ?? modes.first(where: {abs($0.fps-24)<0.05})?.id ?? modes.first?.id ?? 0
  }
- func configure() { ready = false; let v = cameras.first { $0.uniqueID == video }; let a = microphones.first { $0.uniqueID == audio }; let m = modes.first {$0.id == mode}; UserDefaults.standard.set(video,forKey:"frame.camera"); UserDefaults.standard.set(audio,forKey:"frame.mic"); UserDefaults.standard.set(m?.label,forKey:"frame.format."+video); queue.async {
- guard self.target == nil, !self.movie.isRecording else { return }; self.effectsLock.lock(); self.previewGeneration += 1; self.effectsLock.unlock(); self.session.beginConfiguration(); self.session.inputs.forEach { self.session.removeInput($0) }
+ func configure() { ready = false; activeFormatLabel = "Checking camera…"; let v = cameras.first { $0.uniqueID == video }; let a = microphones.first { $0.uniqueID == audio }; let m = modes.first {$0.id == mode}; UserDefaults.standard.set(video,forKey:"frame.camera"); UserDefaults.standard.set(audio,forKey:"frame.mic"); UserDefaults.standard.set(m?.label,forKey:"frame.format."+video); queue.async {
+ guard self.target == nil, !self.movie.isRecording else { return }; self.effectsLock.lock(); self.previewGeneration += 1; self.effectsLock.unlock(); if self.session.isRunning { self.session.stopRunning() }; self.session.beginConfiguration(); self.session.inputs.forEach { self.session.removeInput($0) }
  var audioOK = a == nil; var videoOK = false
  if let v = v, let input = try? AVCaptureDeviceInput(device:v), self.session.canAddInput(input) { self.session.addInput(input); videoOK = true }
  if let a = a, let input = try? AVCaptureDeviceInput(device:a), self.session.canAddInput(input) { self.session.addInput(input); audioOK = true }
@@ -99,10 +100,25 @@ final class Camera: NSObject, ObservableObject, AVCaptureFileOutputRecordingDele
  // Configure the session without that preset, then lock the device's active format below.
  if self.session.canSetSessionPreset(.high) { self.session.sessionPreset = .high }
  self.session.commitConfiguration(); if !self.session.isRunning { self.session.startRunning() }
- var problem = ""; if let v = v, let m = m { do { try v.lockForConfiguration(); v.activeFormat = m.format; v.activeVideoMinFrameDuration = m.duration; v.activeVideoMaxFrameDuration = m.duration; v.unlockForConfiguration() } catch { problem = error.localizedDescription } }
+ var problem = ""
+ if let v = v, let m = m {
+ for _ in 0..<3 {
+ do {
+ try v.lockForConfiguration()
+ v.activeFormat = m.format
+ v.activeVideoMinFrameDuration = m.duration
+ v.activeVideoMaxFrameDuration = m.duration
+ v.unlockForConfiguration()
+ } catch { problem = error.localizedDescription; break }
+ Thread.sleep(forTimeInterval: 0.15)
+ let actual = CMVideoFormatDescriptionGetDimensions(v.activeFormat.formatDescription)
+ let requested = CMVideoFormatDescriptionGetDimensions(m.format.formatDescription)
+ if actual.width == requested.width && actual.height == requested.height && abs(1/v.activeVideoMinFrameDuration.seconds-m.fps)<0.05 && abs(1/v.activeVideoMaxFrameDuration.seconds-m.fps)<0.05 { break }
+ }
+ }
  self.wantsAudio = a != nil
- let d = v.map { CMVideoFormatDescriptionGetDimensions($0.activeFormat.formatDescription) }; let actualFPS = v.map { 1 / $0.activeVideoMinFrameDuration.seconds } ?? 0; let matches = m.map { requested in let dimensions = CMVideoFormatDescriptionGetDimensions(requested.format.formatDescription); return d?.width == dimensions.width && d?.height == dimensions.height && abs(actualFPS-requested.fps)<0.05 } ?? false; let ok = videoOK && audioOK && self.movie.connection(with:.video) != nil && (a == nil || self.movie.connection(with:.audio) != nil)
- DispatchQueue.main.async { self.levels = []; self.ready = ok && problem.isEmpty; self.status = !ok ? "Camera or microphone unavailable" : (!problem.isEmpty ? problem : d.map { (matches ? "Active camera: " : "Camera adjusted format — recording available: ") + "\($0.width) × \($0.height) · " + String(format:"%.3f fps",actualFPS) } ?? "No camera") }
+ let d = v.map { CMVideoFormatDescriptionGetDimensions($0.activeFormat.formatDescription) }; let actualFPS = v.map { 1 / $0.activeVideoMinFrameDuration.seconds } ?? 0; let matches = m.map { requested in let dimensions = CMVideoFormatDescriptionGetDimensions(requested.format.formatDescription); return d?.width == dimensions.width && d?.height == dimensions.height && abs(actualFPS-requested.fps)<0.05 && abs((v.map { 1 / $0.activeVideoMaxFrameDuration.seconds } ?? 0)-requested.fps)<0.05 } ?? false; let ok = videoOK && audioOK && self.movie.connection(with:.video) != nil && (a == nil || self.movie.connection(with:.audio) != nil)
+ DispatchQueue.main.async { self.levels = []; self.ready = ok && matches && problem.isEmpty; self.activeFormatLabel = d.map { "\($0.width) × \($0.height) · " + String(format:"%.3f fps",actualFPS) } ?? "No camera"; self.status = !ok ? "Camera or microphone unavailable" : (!problem.isEmpty ? problem : d.map { (matches ? "Active camera: " : "Format mismatch — recording blocked: ") + "\($0.width) × \($0.height) · " + String(format:"%.3f fps",actualFPS) } ?? "No camera") }
  } }
  func toggle(destination: URL? = nil) {
  if recording { queue.async { self.stopPending=true; if self.movie.isRecording { self.movie.stopRecording() } }; return }
@@ -208,7 +224,7 @@ struct ContentView: View {
  if remaining > 0 { Text("\(remaining)").font(.system(size:96,weight:.bold,design:.rounded)).foregroundStyle(.white).shadow(radius:8).frame(maxWidth:.infinity,maxHeight:.infinity).allowsHitTesting(false) }
  if showPrompter { VStack { prompter; Spacer(minLength:0) }.frame(maxWidth:.infinity).padding(.top,30) }
  HStack {
- Text(camera.modes.first(where:{$0.id == camera.mode})?.label ?? "Camera").font(.caption.monospaced())
+ Text(camera.activeFormatLabel).font(.caption.monospaced())
  Spacer()
  TimelineView(.periodic(from:.now,by:1)) { context in
  let seconds = max(0,Int(camera.recordingSince.map { context.date.timeIntervalSince($0) } ?? 0))
@@ -237,6 +253,7 @@ struct ContentView: View {
  VStack(alignment:.leading,spacing:10) {
  Picker("Device",selection:$camera.video) { ForEach(camera.cameras,id:\.uniqueID) { Text($0.localizedName).tag($0.uniqueID) } }.onChange(of:camera.video) { _ in camera.refreshModes(); camera.configure() }
  Picker("Format",selection:$camera.mode) { ForEach(camera.modes) { Text($0.label).tag($0.id) } }.onChange(of:camera.mode) { _ in camera.configure() }
+ Button("Reapply format") { camera.configure() }.disabled(camera.recording || camera.processingEffect)
  }.disabled(camera.recording)
  Divider()
  if camera.cameras.first(where: {$0.uniqueID == camera.video})?.localizedName.lowercased().contains("link 2c") == true { LinkInspector().disabled(camera.recording); Divider() }
