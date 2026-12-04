@@ -31,7 +31,7 @@ final class Camera: NSObject, ObservableObject, AVCaptureFileOutputRecordingDele
  private func currentEffect() -> (enabled:Bool,strength:Double,feather:Double) { effectsLock.lock(); defer { effectsLock.unlock() }; return effectConfig }
  @Published var cameras: [AVCaptureDevice] = []; @Published var microphones: [AVCaptureDevice] = []; @Published var video = ""; @Published var audio = ""; @Published var status = "Choose a camera"; @Published var recording = false
  @Published var modes: [CameraMode] = []; @Published var mode = 0; @Published var channel = 1; @Published var levels: [Float] = []; @Published var lastURL: URL?; @Published var ready = false
- @Published var recordingSince: Date?; @Published var saveFolder = FileManager.default.homeDirectoryForCurrentUser
+ @Published var recordingSince: Date?; @Published var saveFolder = UserDefaults.standard.url(forKey:"frame.saveFolder") ?? FileManager.default.homeDirectoryForCurrentUser
  private var target: URL?; private var wantsAudio = true; private var meterTime = Date.distantPast
  override init() { super.init(); Task { @MainActor in
  let v = await AVCaptureDevice.requestAccess(for: .video); let a = await AVCaptureDevice.requestAccess(for: .audio)
@@ -90,9 +90,9 @@ final class Camera: NSObject, ObservableObject, AVCaptureFileOutputRecordingDele
  func toggle() {
  if recording { queue.async { self.stopPending=true; if self.movie.isRecording { self.movie.stopRecording() } }; return }
  guard ready && !processingEffect else { return }
- let panel = NSSavePanel(); panel.nameFieldStringValue = "Frame-\(Int(Date().timeIntervalSince1970)).mov"; panel.allowedContentTypes = [.quickTimeMovie]
+ let panel = NSSavePanel(); panel.directoryURL = saveFolder; panel.nameFieldStringValue = "Frame-\(Int(Date().timeIntervalSince1970)).mov"; panel.allowedContentTypes = [.quickTimeMovie]
  guard panel.runModal() == .OK, let url = panel.url else { return }
- saveFolder = url.deletingLastPathComponent(); recording = true; status = "Starting recording…"
+ saveFolder = url.deletingLastPathComponent(); UserDefaults.standard.set(saveFolder,forKey:"frame.saveFolder"); recording = true; status = "Starting recording…"
  queue.async {
  guard let videoConnection = self.movie.connection(with:.video), videoConnection.isActive,
  !self.wantsAudio || self.movie.connection(with:.audio)?.isActive == true else {
@@ -146,8 +146,8 @@ struct ContentView: View {
  @State var bokeh = false
  @AppStorage("frame.bokehStrength") var bokehStrength = 18.0
  @AppStorage("frame.bokehFeather") var bokehFeather = 3.0
- @State var showPrompter = false
- @State var script = "Paste your talking-head script here."
+ @AppStorage("frame.showPrompter") var showPrompter = false
+ @AppStorage("frame.prompterScript") var script = "Paste your talking-head script here."
  @State var playing = false
  @State var offset = 0.0
  let clock = Timer.publish(every: 0.03, on: .main, in: .common).autoconnect()
