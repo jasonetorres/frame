@@ -181,6 +181,7 @@ struct ContentView: View {
  Picker("Format",selection:$camera.mode) { ForEach(camera.modes) { Text($0.label).tag($0.id) } }.onChange(of:camera.mode) { _ in camera.configure() }
  }.disabled(camera.recording)
  Divider()
+ if camera.cameras.first(where: {$0.uniqueID == camera.video})?.localizedName.lowercased().contains("link 2c") == true { LinkInspector().disabled(camera.recording); Divider() }
  Text("AUDIO").font(.caption.weight(.bold)).foregroundStyle(accent)
  Picker("Mic",selection:$camera.audio) { Text("None").tag(""); ForEach(camera.microphones,id:\.uniqueID) { Text($0.localizedName).tag($0.uniqueID) } }.onChange(of:camera.audio) { _ in camera.configure() }.disabled(camera.recording)
  Text("Native microphone channels").font(.caption).foregroundStyle(.secondary)
