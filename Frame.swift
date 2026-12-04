@@ -167,6 +167,7 @@ struct ContentView: View {
  @State private var remaining = 0
  @State private var countdownTask: Task<Void,Never>?
  @State private var productionShots: [ProductionShot] = []
+ @State private var productionRevision = Data()
  @State private var selectedShot = 0
  @State private var productionError = ""
  @State var editing = false
@@ -254,7 +255,7 @@ struct ContentView: View {
  Text("PRODUCTION").font(.caption.weight(.bold)).foregroundStyle(accent)
  Button("Import Markdown script") { importProduction() }.disabled(camera.recording || remaining > 0 || camera.processingEffect)
  if !productionShots.isEmpty {
- Picker("Scene",selection:$selectedShot) { ForEach(productionShots.indices,id:\.self) { i in Text(productionShots[i].title).tag(i) } }.onChange(of:selectedShot) { _ in loadProductionShot() }.disabled(camera.recording || remaining > 0)
+ Picker("Scene",selection:$selectedShot) { ForEach(productionShots.indices,id:\.self) { i in Text(productionShots[i].title).tag(i) } }.onChange(of:selectedShot) { _ in loadProductionShot(); persistProduction() }.disabled(camera.recording || remaining > 0)
  Text(productionShots[selectedShot].notes).font(.caption).foregroundStyle(.secondary)
  Button("Next scene") { selectedShot += 1 }.disabled(selectedShot+1 >= productionShots.count || camera.recording || remaining > 0)
  }
@@ -285,8 +286,10 @@ struct ContentView: View {
  .onReceive(clock) { _ in if playing && showPrompter { offset += speed*0.03 } }
  .onChange(of:camera.recording) { active in if showPrompter { if active { offset=0 }; playing = active } }
  .onDisappear { countdownTask?.cancel() }
+ .onAppear { refreshProduction() }
+ .onReceive(Timer.publish(every:2,on:.main,in:.common).autoconnect()) { _ in if !camera.recording && remaining == 0 && !camera.processingEffect { refreshProduction() } }
  }
- private struct ProductionShot {
+ private struct ProductionShot: Codable {
  let title: String
  let dialogue: String
  let notes: String
@@ -311,8 +314,27 @@ struct ContentView: View {
  }
  flush()
  guard !shots.isEmpty else { productionError="Use ## headings for scenes in your Markdown script."; return }
- productionShots=shots; selectedShot=0; projectName=title; autoNames=true; productionError=""; loadProductionShot()
+ productionShots=shots; selectedShot=0; projectName=title; autoNames=true; productionError=""; loadProductionShot(); persistProduction()
  } catch { productionError=error.localizedDescription }
+ }
+ private struct ProductionManifest: Codable {
+ let title: String
+ let shots: [ProductionShot]
+ let selected: Int
+ }
+ private var manifestURL: URL { FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Frame/production.json") }
+ private func persistProduction() {
+ do {
+ let url=manifestURL
+ try FileManager.default.createDirectory(at:url.deletingLastPathComponent(),withIntermediateDirectories:true)
+ let data=try JSONEncoder().encode(ProductionManifest(title:projectName,shots:productionShots,selected:selectedShot))
+ try data.write(to:url,options:.atomic); productionRevision=data
+ } catch { productionError=error.localizedDescription }
+ }
+ private func refreshProduction() {
+ guard let data=try? Data(contentsOf:manifestURL), data != productionRevision,
+ let manifest=try? JSONDecoder().decode(ProductionManifest.self,from:data), !manifest.shots.isEmpty, manifest.shots.indices.contains(manifest.selected) else { return }
+ productionRevision=data; productionShots=manifest.shots; selectedShot=manifest.selected; projectName=manifest.title; autoNames=true; loadProductionShot()
  }
  private func loadProductionShot() {
  guard productionShots.indices.contains(selectedShot) else { return }
