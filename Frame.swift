@@ -8,8 +8,8 @@ import AVKit
 
 @main struct FrameApp: App { @StateObject var camera = Camera(); var body: some Scene { WindowGroup("Frame") { ContentView(camera: camera).frame(minWidth: 1000, minHeight: 640) }.windowStyle(.titleBar) } }
 struct CameraMode: Identifiable {
- let id: Int; let format: AVCaptureDevice.Format; let fps: Int
- var label: String { let d = CMVideoFormatDescriptionGetDimensions(format.formatDescription); return "\(d.width) × \(d.height) · \(fps) fps" }
+ let id: Int; let format: AVCaptureDevice.Format; let fps: Double; let duration: CMTime
+ var label: String { let d = CMVideoFormatDescriptionGetDimensions(format.formatDescription); return "\(d.width) × \(d.height) · \(String(format: fps.rounded() == fps ? "%.0f" : "%.3f",fps)) fps" }
 }
 final class Camera: NSObject, ObservableObject, AVCaptureFileOutputRecordingDelegate, AVCaptureAudioDataOutputSampleBufferDelegate {
  let session = AVCaptureSession(); let queue = DispatchQueue(label: "frame.capture")
@@ -27,7 +27,30 @@ final class Camera: NSObject, ObservableObject, AVCaptureFileOutputRecordingDele
  if let saved = defaults.string(forKey:"frame.mic"), saved.isEmpty || microphones.contains(where: {$0.uniqueID == saved}) { audio = saved }
  refreshModes(); configure()
  } }
- func refreshModes() { var result: [CameraMode] = []; var seen = Set<String>(); if let device = cameras.first(where: {$0.uniqueID == video}) { for f in device.formats { let d = CMVideoFormatDescriptionGetDimensions(f.formatDescription); for fps in [24,25,30,50,60] where f.videoSupportedFrameRateRanges.contains(where: {$0.minFrameRate <= Double(fps) && $0.maxFrameRate >= Double(fps)}) { let key = "\(d.width)x\(d.height)-\(fps)"; if seen.insert(key).inserted { result.append(CameraMode(id:result.count,format:f,fps:fps)) } } } }; modes = result.sorted { let a = CMVideoFormatDescriptionGetDimensions($0.format.formatDescription); let b = CMVideoFormatDescriptionGetDimensions($1.format.formatDescription); return a.width == b.width ? $0.fps < $1.fps : a.width > b.width }; mode = modes.first(where: {$0.label == UserDefaults.standard.string(forKey:"frame.format."+video)})?.id ?? modes.first(where: {$0.fps == 24})?.id ?? modes.first?.id ?? 0 }
+ func refreshModes() {
+ var result: [CameraMode] = []; var seen = Set<String>()
+ if let device = cameras.first(where: {$0.uniqueID == video}) {
+ for f in device.formats {
+ let d = CMVideoFormatDescriptionGetDimensions(f.formatDescription)
+ for range in f.videoSupportedFrameRateRanges {
+ var durations = [range.minFrameDuration,range.maxFrameDuration]
+ for fps in [23.976,24,25,29.97,30,50,59.94,60] {
+ let duration = CMTime(seconds:1/fps,preferredTimescale:600000)
+ if CMTimeCompare(duration,range.minFrameDuration) >= 0 && CMTimeCompare(duration,range.maxFrameDuration) <= 0 { durations.append(duration) }
+ }
+ for duration in durations {
+ let seconds = duration.seconds
+ guard seconds.isFinite && seconds > 0 else { continue }
+ let fps = 1/seconds
+ let key = "\(d.width)x\(d.height)-"+String(format:"%.3f",fps)
+ if seen.insert(key).inserted { result.append(CameraMode(id:result.count,format:f,fps:fps,duration:duration)) }
+ }
+ }
+ }
+ }
+ modes = result.sorted { let a = CMVideoFormatDescriptionGetDimensions($0.format.formatDescription); let b = CMVideoFormatDescriptionGetDimensions($1.format.formatDescription); return a.width == b.width ? $0.fps < $1.fps : a.width > b.width }
+ mode = modes.first(where: {$0.label == UserDefaults.standard.string(forKey:"frame.format."+video)})?.id ?? modes.first(where: {abs($0.fps-24)<0.05})?.id ?? modes.first?.id ?? 0
+ }
  func configure() { ready = false; let v = cameras.first { $0.uniqueID == video }; let a = microphones.first { $0.uniqueID == audio }; let m = modes.first {$0.id == mode}; UserDefaults.standard.set(video,forKey:"frame.camera"); UserDefaults.standard.set(audio,forKey:"frame.mic"); UserDefaults.standard.set(m?.label,forKey:"frame.format."+video); queue.async {
  guard self.target == nil, !self.movie.isRecording else { return }; self.session.beginConfiguration(); self.session.inputs.forEach { self.session.removeInput($0) }
  var audioOK = a == nil; var videoOK = false
@@ -35,10 +58,12 @@ final class Camera: NSObject, ObservableObject, AVCaptureFileOutputRecordingDele
  if let a = a, let input = try? AVCaptureDeviceInput(device:a), self.session.canAddInput(input) { self.session.addInput(input); audioOK = true }
  if !self.session.outputs.contains(self.movie), self.session.canAddOutput(self.movie) { self.session.addOutput(self.movie) }
  if !self.session.outputs.contains(self.ao), self.session.canAddOutput(self.ao) { self.ao.setSampleBufferDelegate(self,queue:self.queue); self.session.addOutput(self.ao) }
- var problem = ""; if let v = v, let m = m { do { try v.lockForConfiguration(); v.activeFormat = m.format; v.activeVideoMinFrameDuration = CMTime(value:1,timescale:Int32(m.fps)); v.activeVideoMaxFrameDuration = CMTime(value:1,timescale:Int32(m.fps)); v.unlockForConfiguration() } catch { problem = error.localizedDescription } }
- self.session.commitConfiguration(); if !self.session.isRunning { self.session.startRunning() }; self.wantsAudio = a != nil
- let d = v.map { CMVideoFormatDescriptionGetDimensions($0.activeFormat.formatDescription) }; let ok = videoOK && audioOK && self.movie.connection(with:.video) != nil && (a == nil || self.movie.connection(with:.audio) != nil)
- DispatchQueue.main.async { self.levels = []; self.ready = ok; self.status = !ok ? "Camera or microphone unavailable" : (!problem.isEmpty ? problem : d.map { "Active camera: \($0.width) × \($0.height)" } ?? "No camera") }
+ if self.session.canSetSessionPreset(.inputPriority) { self.session.sessionPreset = .inputPriority }
+ self.session.commitConfiguration(); if !self.session.isRunning { self.session.startRunning() }
+ var problem = ""; if let v = v, let m = m { do { try v.lockForConfiguration(); v.activeFormat = m.format; v.activeVideoMinFrameDuration = m.duration; v.activeVideoMaxFrameDuration = m.duration; v.unlockForConfiguration() } catch { problem = error.localizedDescription } }
+ self.wantsAudio = a != nil
+ let d = v.map { CMVideoFormatDescriptionGetDimensions($0.activeFormat.formatDescription) }; let actualFPS = v.map { 1 / $0.activeVideoMinFrameDuration.seconds } ?? 0; let matches = m.map { requested in let dimensions = CMVideoFormatDescriptionGetDimensions(requested.format.formatDescription); return d?.width == dimensions.width && d?.height == dimensions.height && abs(actualFPS-requested.fps)<0.05 } ?? false; let ok = videoOK && audioOK && self.movie.connection(with:.video) != nil && (a == nil || self.movie.connection(with:.audio) != nil)
+ DispatchQueue.main.async { self.levels = []; self.ready = ok && matches && problem.isEmpty; self.status = !ok ? "Camera or microphone unavailable" : (!problem.isEmpty ? problem : d.map { (matches ? "Active camera: " : "Format mismatch — active: ") + "\($0.width) × \($0.height) · " + String(format:"%.3f fps",actualFPS) } ?? "No camera") }
  } }
  func toggle() {
  if recording { queue.async { if self.movie.isRecording { self.movie.stopRecording() } }; return }
