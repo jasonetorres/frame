@@ -7,8 +7,8 @@
 int main(int argc,char** argv) {
  if(argc<2) return 2;
  try {
- std::vector<uvc::UVCCameraInfo> devices; uvc::GetUVCCameraList(devices);
- std::vector<uvc::UVCCameraInfo> matches;
+ std::vector<UVCCameraInfo> devices; uvc::GetUVCCameraList(devices);
+ std::vector<UVCCameraInfo> matches;
  for(auto &d:devices) if(d.friendly_name.find("Link 2C")!=std::string::npos || d.display_name.find("Link 2C")!=std::string::npos) matches.push_back(d);
  if(matches.size()!=1) { std::cerr<<"Connect exactly one Link 2C"; return 3; }
  uvc::UVCCameraController c(matches[0]); uvc::UVCCameraExtendController e(matches[0]);
@@ -22,10 +22,10 @@ int main(int argc,char** argv) {
  if(c.GetWhitebalanceTemperatureMode(awb)) std::cout<<"awb="<<int(awb)<<"\n";
  if(c.GetAutoFocusStatus(af)) std::cout<<"af="<<af<<"\n";
  if(c.GetFocusAbsolute(focus)) std::cout<<"focus="<<focus<<"\n";
- uvc::CameraControlInfo range{}; if(c.GetFocusAbsoluteRange(range)) std::cout<<"focusMin="<<range.min<<"\nfocusMax="<<range.max<<"\nfocusStep="<<range.step<<"\n";
+ CameraControlInfo range{}; if(c.GetFocusAbsoluteRange(range)) std::cout<<"focusMin="<<range.min<<"\nfocusMax="<<range.max<<"\nfocusStep="<<range.step<<"\n";
  if(c.GetWhitebalanceTemperatureRange(range)) std::cout<<"wbMin="<<range.min<<"\nwbMax="<<range.max<<"\nwbStep="<<range.step<<"\n";
  std::vector<long> speeds; if(c.GetShutterSpeedList(speeds)) {std::cout<<"speeds=";for(auto v:speeds) std::cout<<v<<",";std::cout<<"\n";}
- std::map<uvc::ExtendFuction,bool> flags; if(e.GetExtendFuncStatus(flags)&&flags.count(uvc::ExtendFuction::HDR)) std::cout<<"hdr="<<flags[uvc::ExtendFuction::HDR]<<"\n";
+ std::map<ExtendFuction,bool> flags; if(e.GetExtendFuncStatus(flags)&&flags.count(ExtendFuction::HDR)) std::cout<<"hdr="<<flags[ExtendFuction::HDR]<<"\n";
  return 0;
  }
  if(argc!=3) return 2; long v=std::stol(argv[2]);
@@ -34,8 +34,8 @@ int main(int argc,char** argv) {
  else if(cmd=="ae") ok=e.EnableAutoExposure(v!=0);
  else if(cmd=="af") ok=c.EnableAutoFocus(v!=0);
  else if(cmd=="awb") ok=c.SetWhitebalanceTemperatureMode(v!=0);
- else if(cmd=="wb" || cmd=="focus") {uvc::CameraControlInfo r{};bool supported=cmd=="wb"?c.GetWhitebalanceTemperatureRange(r):c.GetFocusAbsoluteRange(r);if(supported&&v>=r.min&&v<=r.max&&(r.step<=0||(v-r.min)%r.step==0)) ok=cmd=="wb"?c.SetWhitebalanceTemperatureValue(uint16_t(v)):c.SetFocusAbsolute(v);}
- else if(cmd=="hdr") ok=e.EnableExtendFuncWork(uvc::ExtendFuction::HDR,v!=0);
+ else if(cmd=="wb" || cmd=="focus") {CameraControlInfo r{};bool supported=cmd=="wb"?c.GetWhitebalanceTemperatureRange(r):c.GetFocusAbsoluteRange(r);if(supported&&v>=r.min&&v<=r.max&&(r.step<=0||(v-r.min)%r.step==0)) ok=cmd=="wb"?c.SetWhitebalanceTemperatureValue(uint16_t(v)):c.SetFocusAbsolute(v);}
+ else if(cmd=="hdr") ok=e.EnableExtendFuncWork(ExtendFuction::HDR,v!=0);
  if(!ok) {std::cerr<<"Camera rejected "<<cmd;return 4;} return 0;
  } catch(...) {std::cerr<<"SDK operation failed";return 5;}
 }
