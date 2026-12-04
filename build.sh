@@ -13,6 +13,10 @@ else
   rm -f Frame.app/Contents/MacOS/LinkControl Frame.app/Contents/Frameworks/libUVCCamera.dylib
 fi
 swiftc -target "$(uname -m)-apple-macos14.0" -parse-as-library Frame.swift LinkInspector.swift BokehProcessor.swift -o Frame.app/Contents/MacOS/Frame
+mkdir -p Frame.app/Contents/Resources
+if [ -f Resources/FrameIcon.icns ]; then
+  cp Resources/FrameIcon.icns Frame.app/Contents/Resources/
+fi
 cp Info.plist Frame.app/Contents/Info.plist
 codesign --force --sign - Frame.app
 if [ "${FRAME_NO_OPEN:-0}" != 1 ]; then open Frame.app; fi
