@@ -19,44 +19,15 @@ final class Camera: NSObject, ObservableObject, AVCaptureFileOutputRecordingDele
  @Published var effectPreview: CGImage?; @Published var processingEffect = false
  private var effectTake: (Double,Double)?
  @available(macOS 12.0, *) private lazy var processor = BokehProcessor()
+ private var previewGeneration = 0
+ private var exportInProgress = false
+ private var stopPending = false
+ private var previewAvailable = false
  func setEffect(_ enabled:Bool,_ strength:Double,_ feather:Double) {
- effectsLock.lock(); effectConfig=(enabled,strength,feather); effectsLock.unlock()
+ effectsLock.lock(); if effectConfig.enabled != enabled { previewGeneration += 1 }; effectConfig=(enabled,strength,feather); effectsLock.unlock()
  if !enabled { effectPreview=nil }
- let device=cameras.first { $0.uniqueID == video }
- let requested=modes.first { $0.id == mode }
- queue.async {
- guard self.target == nil, !self.movie.isRecording else { return }
- let attached=self.session.outputs.contains(self.effectsOutput)
- guard attached != enabled else { return }
- self.session.beginConfiguration()
- if enabled {
- self.effectsOutput.alwaysDiscardsLateVideoFrames=true
- self.effectsOutput.setSampleBufferDelegate(self,queue:self.effectsQueue)
- if self.session.canAddOutput(self.effectsOutput) { self.session.addOutput(self.effectsOutput) }
- } else { self.session.removeOutput(self.effectsOutput) }
- self.session.commitConfiguration()
- if let device=device, let requested=requested {
- do {
- try device.lockForConfiguration()
- device.activeFormat=requested.format
- device.activeVideoMinFrameDuration=requested.duration
- device.activeVideoMaxFrameDuration=requested.duration
- device.unlockForConfiguration()
- } catch { DispatchQueue.main.async { self.ready=false; self.status=error.localizedDescription }; return }
  }
- let dimensions=device.map { CMVideoFormatDescriptionGetDimensions($0.activeFormat.formatDescription) }
- let fps=device.map { 1 / $0.activeVideoMinFrameDuration.seconds } ?? 0
- let matches=requested.map { m in let d=CMVideoFormatDescriptionGetDimensions(m.format.formatDescription); return dimensions?.width == d.width && dimensions?.height == d.height && abs(fps-m.fps)<0.05 } ?? false
- let connected=self.movie.connection(with:.video)?.isActive == true && (!self.wantsAudio || self.movie.connection(with:.audio)?.isActive == true)
- let effectOK = !enabled || self.session.outputs.contains(self.effectsOutput)
- DispatchQueue.main.async {
- self.ready=connected && effectOK
- if !effectOK { self.status="Bokeh output unavailable" }
- else if !connected { self.status="Camera or microphone connection inactive" }
- else if let d=dimensions { self.status=(matches ? "Active camera: " : "Camera adjusted format — recording available: ")+"\(d.width) × \(d.height) · "+String(format:"%.3f fps",fps) }
- }
- }
- }
+ private func generation() -> Int { effectsLock.lock(); defer { effectsLock.unlock() }; return previewGeneration }
  private func currentEffect() -> (enabled:Bool,strength:Double,feather:Double) { effectsLock.lock(); defer { effectsLock.unlock() }; return effectConfig }
  @Published var cameras: [AVCaptureDevice] = []; @Published var microphones: [AVCaptureDevice] = []; @Published var video = ""; @Published var audio = ""; @Published var status = "Choose a camera"; @Published var recording = false
  @Published var modes: [CameraMode] = []; @Published var mode = 0; @Published var channel = 1; @Published var levels: [Float] = []; @Published var lastURL: URL?; @Published var ready = false
@@ -96,12 +67,17 @@ final class Camera: NSObject, ObservableObject, AVCaptureFileOutputRecordingDele
  mode = modes.first(where: {$0.label == UserDefaults.standard.string(forKey:"frame.format."+video)})?.id ?? modes.first(where: {abs($0.fps-24)<0.05})?.id ?? modes.first?.id ?? 0
  }
  func configure() { ready = false; let v = cameras.first { $0.uniqueID == video }; let a = microphones.first { $0.uniqueID == audio }; let m = modes.first {$0.id == mode}; UserDefaults.standard.set(video,forKey:"frame.camera"); UserDefaults.standard.set(audio,forKey:"frame.mic"); UserDefaults.standard.set(m?.label,forKey:"frame.format."+video); queue.async {
- guard self.target == nil, !self.movie.isRecording else { return }; self.session.beginConfiguration(); self.session.inputs.forEach { self.session.removeInput($0) }
+ guard self.target == nil, !self.movie.isRecording else { return }; self.effectsLock.lock(); self.previewGeneration += 1; self.effectsLock.unlock(); self.session.beginConfiguration(); self.session.inputs.forEach { self.session.removeInput($0) }
  var audioOK = a == nil; var videoOK = false
  if let v = v, let input = try? AVCaptureDeviceInput(device:v), self.session.canAddInput(input) { self.session.addInput(input); videoOK = true }
  if let a = a, let input = try? AVCaptureDeviceInput(device:a), self.session.canAddInput(input) { self.session.addInput(input); audioOK = true }
  if !self.session.outputs.contains(self.movie), self.session.canAddOutput(self.movie) { self.session.addOutput(self.movie) }
  if !self.session.outputs.contains(self.ao), self.session.canAddOutput(self.ao) { self.ao.setSampleBufferDelegate(self,queue:self.queue); self.session.addOutput(self.ao) }
+ if !self.session.outputs.contains(self.effectsOutput) {
+ self.effectsOutput.alwaysDiscardsLateVideoFrames=true
+ self.effectsOutput.setSampleBufferDelegate(self,queue:self.effectsQueue)
+ if self.session.canAddOutput(self.effectsOutput) { self.session.addOutput(self.effectsOutput) }
+ }
  // macOS does not support AVCaptureSession.Preset.inputPriority.
  // Configure the session without that preset, then lock the device's active format below.
  if self.session.canSetSessionPreset(.high) { self.session.sessionPreset = .high }
@@ -112,7 +88,7 @@ final class Camera: NSObject, ObservableObject, AVCaptureFileOutputRecordingDele
  DispatchQueue.main.async { self.levels = []; self.ready = ok && problem.isEmpty; self.status = !ok ? "Camera or microphone unavailable" : (!problem.isEmpty ? problem : d.map { (matches ? "Active camera: " : "Camera adjusted format — recording available: ") + "\($0.width) × \($0.height) · " + String(format:"%.3f fps",actualFPS) } ?? "No camera") }
  } }
  func toggle() {
- if recording { queue.async { if self.movie.isRecording { self.movie.stopRecording() } }; return }
+ if recording { queue.async { self.stopPending=true; if self.movie.isRecording { self.movie.stopRecording() } }; return }
  guard ready && !processingEffect else { return }
  let panel = NSSavePanel(); panel.nameFieldStringValue = "Frame-\(Int(Date().timeIntervalSince1970)).mov"; panel.allowedContentTypes = [.quickTimeMovie]
  guard panel.runModal() == .OK, let url = panel.url else { return }
@@ -122,17 +98,17 @@ final class Camera: NSObject, ObservableObject, AVCaptureFileOutputRecordingDele
  !self.wantsAudio || self.movie.connection(with:.audio)?.isActive == true else {
  DispatchQueue.main.async { self.recording = false; self.status = "Camera or microphone connection inactive" }; return
  }
- self.target = url
+ self.stopPending=false; self.target = url
  let config = self.currentEffect(); self.effectTake = config.enabled ? (config.strength,config.feather) : nil
  self.movie.startRecording(to:url, recordingDelegate:self)
  }
  }
  func fileOutput(_ output: AVCaptureFileOutput, didStartRecordingTo fileURL: URL, from connections: [AVCaptureConnection]) {
- DispatchQueue.main.async { self.recordingSince = Date(); self.status = "Recording · native camera and microphone" }
+ queue.async { if self.stopPending && self.movie.isRecording { self.movie.stopRecording() } }; DispatchQueue.main.async { self.recordingSince = Date(); self.status = "Recording · native camera and microphone" }
  }
  func fileOutput(_ output: AVCaptureFileOutput, didFinishRecordingTo outputFileURL: URL, from connections: [AVCaptureConnection], error: Error?) {
  queue.async {
- let expectedAudio = self.wantsAudio; self.target = nil; let effect = self.effectTake; self.effectTake = nil
+ let expectedAudio = self.wantsAudio; self.stopPending=false; self.target = nil; let effect = self.effectTake; self.effectTake = nil
  let success = error == nil || ((error as NSError?)?.userInfo[AVErrorRecordingSuccessfullyFinishedKey] as? Bool == true)
  let asset = AVURLAsset(url:outputFileURL)
  let hasAudio = !asset.tracks(withMediaType:.audio).isEmpty
@@ -140,14 +116,14 @@ final class Camera: NSObject, ObservableObject, AVCaptureFileOutputRecordingDele
  self.recording = false; self.recordingSince = nil
  if !success { self.status = error?.localizedDescription ?? "Recording failed"; return }
  self.lastURL = outputFileURL
- if let effect = effect, #available(macOS 12.0, *) { self.processingEffect=true; self.status="Rendering cinematic bokeh · original take retained"; let dest=outputFileURL.deletingPathExtension().appendingPathExtension("bokeh.mov"); self.effectsQueue.async { self.processor.export(source:outputFileURL,destination:dest,strength:effect.0,feather:effect.1) { error in DispatchQueue.main.async { self.processingEffect=false; if let error=error { self.status="Bokeh export failed: "+error.localizedDescription+" · original retained" } else { let audioOK = !expectedAudio || !AVURLAsset(url:dest).tracks(withMediaType:.audio).isEmpty; if audioOK { self.lastURL=dest; self.status="Saved cinematic take · original retained" } else { self.status="Bokeh export missing audio · original retained" } } } } }; return }
+ if let effect = effect, #available(macOS 12.0, *) { self.effectsLock.lock(); self.exportInProgress=true; self.effectsLock.unlock(); self.effectPreview=nil; self.processingEffect=true; self.status="Rendering cinematic bokeh · original take retained"; let dest=outputFileURL.deletingPathExtension().appendingPathExtension("bokeh.mov"); self.effectsQueue.async { self.processor.export(source:outputFileURL,destination:dest,strength:effect.0,feather:effect.1) { error in DispatchQueue.main.async { self.effectsLock.lock(); self.exportInProgress=false; self.effectsLock.unlock(); self.processingEffect=false; if let error=error { self.status="Bokeh export failed: "+error.localizedDescription+" · original retained" } else { let audioOK = !expectedAudio || !AVURLAsset(url:dest).tracks(withMediaType:.audio).isEmpty; if audioOK { self.lastURL=dest; self.status="Saved cinematic take · original retained" } else { self.status="Bokeh export missing audio · original retained" } } } } }; return }
  self.status = expectedAudio && !hasAudio ? "WARNING: saved video has no audio track" : "Saved \(outputFileURL.lastPathComponent)" + (hasAudio ? " · audio verified" : " · video only")
  }
  }
  }
  func captureOutput(_ output: AVCaptureOutput, didOutput sample: CMSampleBuffer, from connection: AVCaptureConnection) {
- if output === effectsOutput { let config=currentEffect(); if config.enabled, #available(macOS 12.0, *), Date().timeIntervalSince(lastEffectFrame)>0.025, let buffer=CMSampleBufferGetImageBuffer(sample) { lastEffectFrame=Date(); let image=processor.preview(buffer,strength:config.strength,feather:config.feather); DispatchQueue.main.async { if self.currentEffect().enabled { self.effectPreview=image } } }; return }
- guard output === ao, let desc = CMSampleBufferGetFormatDescription(sample), let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(desc) else { return }; let fmt = asbd.pointee; let n = CMSampleBufferGetNumSamples(sample); let channels = Int(fmt.mChannelsPerFrame); guard n > 0, channels > 0, fmt.mFormatID == kAudioFormatLinearPCM else { return }
+ if output === effectsOutput { effectsLock.lock(); let exporting=exportInProgress; effectsLock.unlock(); guard !exporting else { return }; let gen=generation(); let config=currentEffect(); if config.enabled, #available(macOS 12.0, *), Date().timeIntervalSince(lastEffectFrame)>0.025, let buffer=CMSampleBufferGetImageBuffer(sample) { lastEffectFrame=Date(); let image=processor.preview(buffer,strength:config.strength,feather:config.feather); DispatchQueue.main.async { if self.currentEffect().enabled && self.generation() == gen && !self.processingEffect { self.effectPreview=image } } }; return }
+ guard Date().timeIntervalSince(meterTime) > 0.12 else { return }; guard output === ao, let desc = CMSampleBufferGetFormatDescription(sample), let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(desc) else { return }; let fmt = asbd.pointee; let n = CMSampleBufferGetNumSamples(sample); let channels = Int(fmt.mChannelsPerFrame); guard n > 0, channels > 0, fmt.mFormatID == kAudioFormatLinearPCM else { return }
  guard let sourceFormat = AVAudioFormat(streamDescription:asbd), let pcm = AVAudioPCMBuffer(pcmFormat:sourceFormat,frameCapacity:AVAudioFrameCount(n)) else { return }; pcm.frameLength = AVAudioFrameCount(n); guard CMSampleBufferCopyPCMDataIntoAudioBufferList(sample,at:0,frameCount:Int32(n),into:pcm.mutableAudioBufferList) == noErr else { return }
  let buffers = UnsafeMutableAudioBufferListPointer(pcm.mutableAudioBufferList); let interleaved = sourceFormat.isInterleaved
  func value(_ frame:Int,_ ch:Int) -> Float { let b = buffers[interleaved ? 0 : ch]; guard let data = b.mData else { return 0 }; let i = interleaved ? frame*channels+ch : frame; switch sourceFormat.commonFormat { case .pcmFormatFloat32: return data.assumingMemoryBound(to:Float.self)[i]; case .pcmFormatFloat64: return Float(data.assumingMemoryBound(to:Double.self)[i]); case .pcmFormatInt16: return Float(data.assumingMemoryBound(to:Int16.self)[i])/32768; case .pcmFormatInt32: return Float(data.assumingMemoryBound(to:Int32.self)[i])/2147483648; default: return 0 } }
