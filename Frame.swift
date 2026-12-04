@@ -50,10 +50,10 @@ final class Camera: NSObject, ObservableObject, AVCaptureFileOutputRecordingDele
  let connected=self.movie.connection(with:.video)?.isActive == true && (!self.wantsAudio || self.movie.connection(with:.audio)?.isActive == true)
  let effectOK = !enabled || self.session.outputs.contains(self.effectsOutput)
  DispatchQueue.main.async {
- self.ready=matches && connected && effectOK
+ self.ready=connected && effectOK
  if !effectOK { self.status="Bokeh output unavailable" }
  else if !connected { self.status="Camera or microphone connection inactive" }
- else if let d=dimensions { self.status=(matches ? "Active camera: " : "Format mismatch — active: ")+"\(d.width) × \(d.height) · "+String(format:"%.3f fps",fps) }
+ else if let d=dimensions { self.status=(matches ? "Active camera: " : "Camera adjusted format — recording available: ")+"\(d.width) × \(d.height) · "+String(format:"%.3f fps",fps) }
  }
  }
  }
@@ -109,7 +109,7 @@ final class Camera: NSObject, ObservableObject, AVCaptureFileOutputRecordingDele
  var problem = ""; if let v = v, let m = m { do { try v.lockForConfiguration(); v.activeFormat = m.format; v.activeVideoMinFrameDuration = m.duration; v.activeVideoMaxFrameDuration = m.duration; v.unlockForConfiguration() } catch { problem = error.localizedDescription } }
  self.wantsAudio = a != nil
  let d = v.map { CMVideoFormatDescriptionGetDimensions($0.activeFormat.formatDescription) }; let actualFPS = v.map { 1 / $0.activeVideoMinFrameDuration.seconds } ?? 0; let matches = m.map { requested in let dimensions = CMVideoFormatDescriptionGetDimensions(requested.format.formatDescription); return d?.width == dimensions.width && d?.height == dimensions.height && abs(actualFPS-requested.fps)<0.05 } ?? false; let ok = videoOK && audioOK && self.movie.connection(with:.video) != nil && (a == nil || self.movie.connection(with:.audio) != nil)
- DispatchQueue.main.async { self.levels = []; self.ready = ok && matches && problem.isEmpty; self.status = !ok ? "Camera or microphone unavailable" : (!problem.isEmpty ? problem : d.map { (matches ? "Active camera: " : "Format mismatch — active: ") + "\($0.width) × \($0.height) · " + String(format:"%.3f fps",actualFPS) } ?? "No camera") }
+ DispatchQueue.main.async { self.levels = []; self.ready = ok && problem.isEmpty; self.status = !ok ? "Camera or microphone unavailable" : (!problem.isEmpty ? problem : d.map { (matches ? "Active camera: " : "Camera adjusted format — recording available: ") + "\($0.width) × \($0.height) · " + String(format:"%.3f fps",actualFPS) } ?? "No camera") }
  } }
  func toggle() {
  if recording { queue.async { if self.movie.isRecording { self.movie.stopRecording() } }; return }
