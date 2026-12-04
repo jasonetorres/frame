@@ -166,6 +166,9 @@ struct ContentView: View {
  @AppStorage("frame.focusMode") var focusMode = false
  @State private var remaining = 0
  @State private var countdownTask: Task<Void,Never>?
+ @State private var productionShots: [ProductionShot] = []
+ @State private var selectedShot = 0
+ @State private var productionError = ""
  @State var editing = false
  @State var bokeh = false
  @AppStorage("frame.bokehStrength") var bokehStrength = 18.0
@@ -248,6 +251,15 @@ struct ContentView: View {
  }
 
  Divider()
+ Text("PRODUCTION").font(.caption.weight(.bold)).foregroundStyle(accent)
+ Button("Import Markdown script") { importProduction() }.disabled(camera.recording || remaining > 0 || camera.processingEffect)
+ if !productionShots.isEmpty {
+ Picker("Scene",selection:$selectedShot) { ForEach(productionShots.indices,id:\.self) { i in Text(productionShots[i].title).tag(i) } }.onChange(of:selectedShot) { _ in loadProductionShot() }.disabled(camera.recording || remaining > 0)
+ Text(productionShots[selectedShot].notes).font(.caption).foregroundStyle(.secondary)
+ Button("Next scene") { selectedShot += 1 }.disabled(selectedShot+1 >= productionShots.count || camera.recording || remaining > 0)
+ }
+ if !productionError.isEmpty { Text(productionError).font(.caption).foregroundStyle(.orange) }
+ Divider()
  Text("RECORDING").font(.caption.weight(.bold)).foregroundStyle(accent)
  Picker("Countdown (auto names)",selection:$countdown) { Text("Off").tag(0); Text("3 seconds").tag(3); Text("5 seconds").tag(5) }.disabled(camera.recording || remaining > 0)
  Toggle("Automatic take names",isOn:$autoNames).disabled(camera.recording || remaining > 0)
@@ -273,6 +285,38 @@ struct ContentView: View {
  .onReceive(clock) { _ in if playing && showPrompter { offset += speed*0.03 } }
  .onChange(of:camera.recording) { active in if showPrompter { if active { offset=0 }; playing = active } }
  .onDisappear { countdownTask?.cancel() }
+ }
+ private struct ProductionShot {
+ let title: String
+ let dialogue: String
+ let notes: String
+ }
+ private func importProduction() {
+ let panel=NSOpenPanel(); panel.canChooseFiles=true; panel.canChooseDirectories=false; panel.allowedContentTypes=[.plainText,UTType(filenameExtension:"md") ?? .plainText]
+ guard panel.runModal() == .OK, let url=panel.url else { return }
+ do {
+ let source=try String(contentsOf:url,encoding:.utf8)
+ var title=url.deletingPathExtension().lastPathComponent
+ var shots:[ProductionShot]=[]
+ var heading:String?; var dialogue:[String]=[]; var notes:[String]=[]
+ func flush() { if let h=heading { shots.append(ProductionShot(title:h,dialogue:dialogue.joined(separator:"\n").trimmingCharacters(in:.whitespacesAndNewlines),notes:notes.joined(separator:"\n"))) }; dialogue=[]; notes=[] }
+ for line in source.components(separatedBy:.newlines) {
+ if line.hasPrefix("# ") { title=String(line.dropFirst(2)) }
+ else if line.hasPrefix("## ") { flush(); heading=String(line.dropFirst(3)) }
+ else if heading != nil {
+ let lower=line.trimmingCharacters(in:.whitespaces).lowercased()
+ if ["duration:","framing:","source:","bokeh:","notes:","type:"].contains(where:{lower.hasPrefix($0)}) { notes.append(line) }
+ else { dialogue.append(line) }
+ }
+ }
+ flush()
+ guard !shots.isEmpty else { productionError="Use ## headings for scenes in your Markdown script."; return }
+ productionShots=shots; selectedShot=0; projectName=title; autoNames=true; productionError=""; loadProductionShot()
+ } catch { productionError=error.localizedDescription }
+ }
+ private func loadProductionShot() {
+ guard productionShots.indices.contains(selectedShot) else { return }
+ let shot=productionShots[selectedShot]; shotNumber=selectedShot+1; script=shot.dialogue; showPrompter = !shot.dialogue.isEmpty; offset=0; playing=false
  }
  private func recordAction() {
  if camera.recording { camera.toggle(); return }
