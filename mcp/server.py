@@ -3,7 +3,7 @@ import json
 import os
 import tempfile
 import re
-import unicodedata
+import hashlib
 from mcp.server.fastmcp import FastMCP
 
 mcp = FastMCP("Frame")
@@ -103,6 +103,46 @@ def production_status() -> dict:
             "scenes": [{"number": i, "title": shot["title"], "takes": [t for t in takes if t["shot"] == i],
                         "has_original": any(t["shot"] == i and "original" in t for t in takes)}
                        for i, shot in enumerate(data["shots"], 1)]}
+
+def selection_file(data):
+    key = hashlib.sha256(json.dumps([data["title"], data["shots"]], sort_keys=True).encode()).hexdigest()
+    return ROOT / ("preferred-" + key + ".json")
+
+@mcp.tool()
+def select_take(shot: int, take: int, variant: str = "original") -> dict:
+    """Mark an existing take as preferred for editing, without modifying footage."""
+    data, folder, takes = take_inventory()
+    if not 1 <= shot <= len(data["shots"]) or variant not in ("original", "bokeh"):
+        raise ValueError("Invalid scene or variant")
+    entry = next((t for t in takes if t["shot"] == shot and t["take"] == take and variant in t), None)
+    if entry is None:
+        raise ValueError("Take not found")
+    path = selection_file(data)
+    selected = json.loads(path.read_text()) if path.exists() else {}
+    selected[str(shot)] = {"take": take, "variant": variant}
+    fd, name = tempfile.mkstemp(dir=ROOT)
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump(selected, f)
+        os.replace(name, path)
+    finally:
+        if os.path.exists(name):
+            os.unlink(name)
+    return {"shot": shot, **selected[str(shot)], **entry[variant]}
+
+@mcp.tool()
+def editing_plan() -> dict:
+    """Return ordered scene dialogue, notes and preferred media paths for an editing agent."""
+    data, folder, takes = take_inventory()
+    path = selection_file(data)
+    selected = json.loads(path.read_text()) if path.exists() else {}
+    scenes = []
+    for i, shot in enumerate(data["shots"], 1):
+        choice = selected.get(str(i))
+        entry = next((t for t in takes if choice and t["shot"] == i and t["take"] == choice["take"]), None)
+        media = entry.get(choice["variant"]) if entry and choice else None
+        scenes.append({"number": i, **shot, "preferred_media": media, "selection": choice})
+    return {"title": data["title"], "scenes": scenes}
 
 if __name__ == "__main__":
     mcp.run(transport="stdio")
