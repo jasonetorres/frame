@@ -6,7 +6,63 @@ import UniformTypeIdentifiers
 import AudioToolbox
 import AVKit
 
-@main struct FrameApp: App { @StateObject var camera = Camera(); var body: some Scene { WindowGroup("Frame") { ContentView(camera: camera).frame(minWidth: 1000, minHeight: 640) }.windowStyle(.titleBar) } }
+@main struct FrameApp: App {
+ @StateObject var camera = Camera()
+ @StateObject private var updates = FrameUpdates()
+ var body: some Scene {
+ WindowGroup("Frame") {
+ ContentView(camera: camera).frame(minWidth: 1000, minHeight: 640)
+ .task { await updates.check() }
+ .onReceive(camera.$recording) { _ in updates.presentWhenIdle(camera) }
+ .onReceive(camera.$processingEffect) { _ in updates.presentWhenIdle(camera) }
+ .onChange(of:updates.available) { _ in updates.presentWhenIdle(camera) }
+ .alert("Frame update available",isPresented:$updates.show) {
+ Button("Download update") { if let url = updates.releaseURL { NSWorkspace.shared.open(url) } }
+ Button("Later",role:.cancel) {}
+ } message: { Text("Frame "+(updates.available ?? "")+" is available. Download the new DMG from GitHub Releases.") }
+ }.windowStyle(.titleBar)
+ .commands { CommandGroup(after:.appInfo) { Button("Check for Updates…") { Task { await updates.check(manual:true) } }.disabled(camera.recording || camera.processingEffect) } }
+ }
+}
+@MainActor final class FrameUpdates: ObservableObject {
+ @Published var available: String?
+ @Published var show = false
+ var releaseURL: URL?
+ private var checked = false
+ private var checking = false
+ private var presented = false
+ private struct Release: Decodable { let tag_name: String; let html_url: String; let draft: Bool }
+ private func version(_ tag: String) -> [Int]? {
+ let pattern = #"^v?(\d+)\.(\d+)\.(\d+)(?:-beta(?:\.(\d+))?)?$"#
+ guard let regex = try? NSRegularExpression(pattern:pattern), let match = regex.firstMatch(in:tag,range:NSRange(tag.startIndex...,in:tag)) else { return nil }
+ var values = [Int]()
+ for i in 1...3 { guard let range = Range(match.range(at:i),in:tag), let n = Int(tag[range]) else { return nil }; values.append(n) }
+ values.append(tag.contains("-beta") ? 0 : 1)
+ values.append(Range(match.range(at:4),in:tag).flatMap { Int(tag[$0]) } ?? 0)
+ return values
+ }
+ func check(manual:Bool = false) async {
+ guard !checking, manual || !checked else { return }
+ checked = true; checking = true; defer { checking = false }
+ if manual { presented = false }
+ let installed = Bundle.main.object(forInfoDictionaryKey:"FrameReleaseTag") as? String ?? "v0.4.0-beta.2"
+ guard let current = version(installed), let endpoint = URL(string:"https://api.github.com/repos/jasonetorres/frame/releases?per_page=30") else { return }
+ do {
+ var request = URLRequest(url:endpoint); request.timeoutInterval = 10; request.setValue("application/vnd.github+json",forHTTPHeaderField:"Accept")
+ let (data,response) = try await URLSession.shared.data(for:request)
+ guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
+ let releases = try JSONDecoder().decode([Release].self,from:data)
+ let candidates = releases.filter { !$0.draft && (version($0.tag_name).map { current.lexicographicallyPrecedes($0) } ?? false) }
+ if let newest = candidates.max(by:{ (version($0.tag_name) ?? []).lexicographicallyPrecedes(version($1.tag_name) ?? []) }), let url = URL(string:newest.html_url), url.scheme == "https", url.host == "github.com", url.path.hasPrefix("/jasonetorres/frame/releases/tag/") {
+ releaseURL = url; available = newest.tag_name
+ if manual { show = true; presented = true }
+ } else if manual { let alert = NSAlert(); alert.messageText = "Frame is up to date"; alert.runModal() }
+ } catch { if manual { let alert = NSAlert(); alert.messageText = "Could not check for updates"; alert.informativeText = "Please try again later."; alert.runModal() } }
+ }
+ func presentWhenIdle(_ camera:Camera) {
+ DispatchQueue.main.async { guard self.available != nil, !self.presented, !camera.recording, !camera.processingEffect else { return }; self.presented = true; self.show = true }
+ }
+}
 struct CameraMode: Identifiable {
  let id: Int; let format: AVCaptureDevice.Format; let fps: Double; let duration: CMTime
  var label: String { let d = CMVideoFormatDescriptionGetDimensions(format.formatDescription); return "\(d.width) × \(d.height) · \(String(format: fps.rounded() == fps ? "%.0f" : "%.3f",fps)) fps" }
