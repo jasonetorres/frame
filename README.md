@@ -30,7 +30,7 @@ I create a lot of video content — product demos, tutorials and talking heads. 
 | Native recording | Capture supported camera formats up to 4K, with external microphone audio. |
 | Teleprompter | Keep your lines in view with adjustable speed, size and mirroring. |
 | Framing guides | Compose your shot for different aspect ratios. |
-| Cinematic bokeh | Adjustable background blur; processed copy rendered after recording, original retained. |
+| Cinematic bokeh | Adjustable background blur; rendered after recording; only the cinematic take is kept after successful verification. |
 | Production workflow | Import Markdown scripts, navigate scenes and automatically name takes. |
 | Review | Play back footage and export trimmed copies. |
 | MCP | Let compatible AI clients prepare scripts, manage scenes and organize takes. |
