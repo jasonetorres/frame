@@ -32,6 +32,12 @@ final class Camera: NSObject, ObservableObject, AVCaptureFileOutputRecordingDele
  @Published var cameras: [AVCaptureDevice] = []; @Published var microphones: [AVCaptureDevice] = []; @Published var video = ""; @Published var audio = ""; @Published var status = "Choose a camera"; @Published var recording = false
  @Published var modes: [CameraMode] = []; @Published var mode = 0; @Published var channel = 1; @Published var levels: [Float] = []; @Published var lastURL: URL? = UserDefaults.standard.url(forKey:"frame.lastTake").flatMap { FileManager.default.fileExists(atPath:$0.path) ? $0 : nil } { didSet { UserDefaults.standard.set(lastURL,forKey:"frame.lastTake") } }; @Published var ready = false
  @Published var activeFormatLabel = "Checking camera…"
+ @Published var nativeModeID: Int?
+ private var initialFormats: [String: (AVCaptureDevice.Format, CMTime)] = [:]
+ func resetNativeFormat() {
+ guard !recording, !processingEffect, let id = nativeModeID else { return }
+ if mode == id { configure() } else { mode = id }
+ }
  @Published var recordingSince: Date?
  @Published var saveFolder = UserDefaults.standard.url(forKey:"frame.saveFolder") ?? FileManager.default.homeDirectoryForCurrentUser { didSet { publishRecordingFolder() } }
  private func publishRecordingFolder() {
@@ -71,7 +77,9 @@ final class Camera: NSObject, ObservableObject, AVCaptureFileOutputRecordingDele
  }
  func refreshModes() {
  var result: [CameraMode] = []; var seen = Set<String>()
+ nativeModeID = nil
  if let device = cameras.first(where: {$0.uniqueID == video}) {
+ if initialFormats[video] == nil { initialFormats[video] = (device.activeFormat, device.activeVideoMinFrameDuration) }
  for f in device.formats {
  let d = CMVideoFormatDescriptionGetDimensions(f.formatDescription)
  for range in f.videoSupportedFrameRateRanges {
@@ -87,6 +95,17 @@ final class Camera: NSObject, ObservableObject, AVCaptureFileOutputRecordingDele
  let key = "\(d.width)x\(d.height)-"+String(format:"%.3f",fps)
  if seen.insert(key).inserted { result.append(CameraMode(id:result.count,format:f,fps:fps,duration:duration)) }
  }
+ }
+ }
+ if let (format, duration) = initialFormats[video], duration.seconds.isFinite, duration.seconds > 0 {
+ let fps = 1 / duration.seconds
+ if format.videoSupportedFrameRateRanges.contains(where: { CMTimeCompare(duration,$0.minFrameDuration) >= 0 && CMTimeCompare(duration,$0.maxFrameDuration) <= 0 }) {
+ let native = CameraMode(id:result.count,format:format,fps:fps,duration:duration)
+ if let index = result.firstIndex(where: { $0.label == native.label }) {
+ let id = result[index].id
+ result[index] = CameraMode(id:id,format:format,fps:fps,duration:duration)
+ nativeModeID = id
+ } else { result.append(native); nativeModeID = native.id }
  }
  }
  }
@@ -212,7 +231,7 @@ struct ContentView: View {
  Text("frame.").font(.system(size:28,weight:.bold))
  Text("CREATOR STUDIO").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
  Spacer()
- Toggle("Focus mode",isOn:$focusMode).toggleStyle(.checkbox)
+ Toggle("Distraction-free recording",isOn:$focusMode).toggleStyle(.checkbox).help("Hide settings during countdown and recording. Settings return when you stop.")
  Label("Local recording",systemImage:"internaldrive").font(.caption).foregroundStyle(.secondary)
  Button("Review / Trim") { editing = true }.disabled(camera.lastURL == nil || camera.recording || camera.processingEffect)
  }.padding(16)
@@ -262,7 +281,10 @@ struct ContentView: View {
  VStack(alignment:.leading,spacing:10) {
  Picker("Device",selection:$camera.video) { ForEach(camera.cameras,id:\.uniqueID) { Text($0.localizedName).tag($0.uniqueID) } }.onChange(of:camera.video) { _ in camera.refreshModes(); camera.configure() }
  Picker("Format",selection:$camera.mode) { ForEach(camera.modes) { Text($0.label).tag($0.id) } }.onChange(of:camera.mode) { _ in camera.configure() }
- Button("Reapply format") { camera.configure() }.disabled(camera.recording || camera.processingEffect)
+ HStack {
+ Button("Reset to native") { camera.resetNativeFormat() }.disabled(camera.nativeModeID == nil || camera.recording || camera.processingEffect || remaining > 0).help("Restore the camera format and frame rate reported when first selected in this session.")
+ Button("Reapply format") { camera.configure() }.disabled(camera.recording || camera.processingEffect || remaining > 0)
+ }
  }.disabled(camera.recording)
  Divider()
  if camera.cameras.first(where: {$0.uniqueID == camera.video})?.localizedName.lowercased().contains("link 2c") == true { LinkInspector().disabled(camera.recording); Divider() }
