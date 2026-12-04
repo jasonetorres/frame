@@ -1,8 +1,18 @@
 #!/bin/bash
 set -e
 cd "$(dirname "$0")"
-mkdir -p Frame.app/Contents/MacOS
-swiftc -parse-as-library Frame.swift -o Frame.app/Contents/MacOS/Frame
+mkdir -p Frame.app/Contents/MacOS Frame.app/Contents/Frameworks
+SDK="${LINK_SDK:-$HOME/Downloads/Link-SDK/UVCCamera_mac}"
+if [ -f "$SDK/bin/libUVCCamera.dylib" ]; then
+  cp "$SDK/bin/libUVCCamera.dylib" Frame.app/Contents/Frameworks/
+  clang++ -std=c++17 -I"$SDK/include" LinkControl.cpp -L"$SDK/bin" -lUVCCamera -Wl,-rpath,@executable_path/../Frameworks -o Frame.app/Contents/MacOS/LinkControl
+  codesign --force --sign - Frame.app/Contents/Frameworks/libUVCCamera.dylib
+  codesign --force --sign - Frame.app/Contents/MacOS/LinkControl
+else
+  echo "Link SDK not found; building without camera controls"
+  rm -f Frame.app/Contents/MacOS/LinkControl Frame.app/Contents/Frameworks/libUVCCamera.dylib
+fi
+swiftc -parse-as-library Frame.swift LinkInspector.swift -o Frame.app/Contents/MacOS/Frame
 cp Info.plist Frame.app/Contents/Info.plist
 codesign --force --sign - Frame.app
 open Frame.app
