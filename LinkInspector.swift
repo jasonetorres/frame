@@ -21,11 +21,11 @@ struct LinkInspector: View {
  if values["ae"] != nil { mode("Auto exposure","ae") }
  if values["iso"] != nil {
  Picker("ISO",selection:$iso) { ForEach(["100","125","160","200","250","320","400","500","640","800","1000","1250","1600","2000","2500","3200"],id:\.self) { Text($0).tag($0) } }
- Button("Apply ISO") { run(["iso",iso]) }.disabled(values["ae"] != "0")
+ Button("Apply ISO") { run(["iso",iso]) }.disabled(values["ae"] != "0" || values["hdr"] == "1")
  }
  if let speeds = values["speeds"], !speeds.isEmpty {
  Picker("Shutter (SDK units)",selection:$shutter) { ForEach(speeds.split(separator:",").map(String.init),id:\.self) { Text($0).tag($0) } }
- Button("Apply shutter") { run(["shutter",shutter]) }.disabled(values["ae"] != "0" || shutter.isEmpty)
+ Button("Apply shutter") { run(["shutter",shutter]) }.disabled(values["ae"] != "0" || values["hdr"] == "1" || shutter.isEmpty)
  }
  if values["awb"] != nil { mode("Auto white balance","awb") }
  if values["wbMin"] != nil { numeric("White balance (K)",key:"wb",value:$wb).disabled(values["awb"] != "0") }
@@ -72,10 +72,10 @@ struct LinkInspector: View {
  for line in result.split(separator:"\n") { let parts=line.split(separator:"=",maxSplits:1); if parts.count==2 && keys.contains(String(parts[0])) { parsed[String(parts[0])]=String(parts[1]) } }
  let snapshot=parsed
  DispatchQueue.main.async {
- values=snapshot; iso=snapshot["iso"] ?? "100"; shutter=snapshot["shutter"] ?? ""; wb=snapshot["wb"] ?? ""; focus=snapshot["focus"] ?? ""; busy=false
+ values=snapshot; iso=snapshot["iso"] ?? "100"; let supported = (snapshot["speeds"] ?? "").split(separator:",").compactMap { Int($0) }; if let current = Int(snapshot["shutter"] ?? ""), let closest = supported.min(by:{ abs($0-current) < abs($1-current) }) { shutter=String(closest) } else { shutter="" }; wb=snapshot["wb"] ?? ""; focus=snapshot["focus"] ?? ""; busy=false
  status=snapshot.isEmpty ? "No supported settings returned" : "Camera settings read back"
  }
- } catch { DispatchQueue.main.async { busy=false; status=error.localizedDescription } }
+ } catch { DispatchQueue.main.async { busy=false; status=error.localizedDescription.trimmingCharacters(in:.whitespacesAndNewlines) } }
  }
  }
 }
