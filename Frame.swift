@@ -32,7 +32,7 @@ final class Camera: NSObject, ObservableObject, AVCaptureFileOutputRecordingDele
  @Published var cameras: [AVCaptureDevice] = []; @Published var microphones: [AVCaptureDevice] = []; @Published var video = ""; @Published var audio = ""; @Published var status = "Choose a camera"; @Published var recording = false
  @Published var modes: [CameraMode] = []; @Published var mode = 0; @Published var channel = 1; @Published var levels: [Float] = []; @Published var lastURL: URL?; @Published var ready = false
  @Published var recordingSince: Date?; @Published var saveFolder = UserDefaults.standard.url(forKey:"frame.saveFolder") ?? FileManager.default.homeDirectoryForCurrentUser
- private var target: URL?; private var wantsAudio = true; private var meterTime = Date.distantPast
+ private var target: URL?; private var wantsAudio = true; private var meterTime = Date.distantPast; private var meterTimer: DispatchSourceTimer?
  override init() { super.init(); Task { @MainActor in
  let v = await AVCaptureDevice.requestAccess(for: .video); let a = await AVCaptureDevice.requestAccess(for: .audio)
  guard v else { status = "Camera permission denied"; return }
@@ -40,8 +40,25 @@ final class Camera: NSObject, ObservableObject, AVCaptureFileOutputRecordingDele
  microphones = a ? AVCaptureDevice.devices(for: .audio) : []; video = cameras.first(where: {$0.localizedName.lowercased().contains("iphone")})?.uniqueID ?? cameras.first?.uniqueID ?? ""; audio = microphones.first(where: {$0.localizedName.lowercased().contains("scarlett")})?.uniqueID ?? microphones.first?.uniqueID ?? ""; let defaults = UserDefaults.standard
  if let saved = defaults.string(forKey:"frame.camera"), cameras.contains(where: {$0.uniqueID == saved}) { video = saved }
  if let saved = defaults.string(forKey:"frame.mic"), saved.isEmpty || microphones.contains(where: {$0.uniqueID == saved}) { audio = saved }
- refreshModes(); configure()
+ refreshModes(); configure(); startMeters()
  } }
+ private func startMeters() {
+ queue.async {
+ guard self.meterTimer == nil else { return }
+ let timer = DispatchSource.makeTimerSource(queue:self.queue)
+ timer.schedule(deadline:.now(),repeating:.milliseconds(80),leeway:.milliseconds(15))
+ timer.setEventHandler { [weak self] in
+ guard let self = self else { return }
+ let channels = self.movie.connection(with:.audio)?.audioChannels ?? []
+ let peaks = channels.map { channel -> Float in
+ let db = channel.peakHoldLevel
+ return db.isFinite ? min(1,max(0,powf(10,db/20))) : 0
+ }
+ DispatchQueue.main.async { [weak self] in self?.levels = peaks }
+ }
+ self.meterTimer=timer; timer.resume()
+ }
+ }
  func refreshModes() {
  var result: [CameraMode] = []; var seen = Set<String>()
  if let device = cameras.first(where: {$0.uniqueID == video}) {
@@ -72,7 +89,7 @@ final class Camera: NSObject, ObservableObject, AVCaptureFileOutputRecordingDele
  if let v = v, let input = try? AVCaptureDeviceInput(device:v), self.session.canAddInput(input) { self.session.addInput(input); videoOK = true }
  if let a = a, let input = try? AVCaptureDeviceInput(device:a), self.session.canAddInput(input) { self.session.addInput(input); audioOK = true }
  if !self.session.outputs.contains(self.movie), self.session.canAddOutput(self.movie) { self.session.addOutput(self.movie) }
- if !self.session.outputs.contains(self.ao), self.session.canAddOutput(self.ao) { self.ao.setSampleBufferDelegate(self,queue:self.queue); self.session.addOutput(self.ao) }
+ // Native recording connection supplies audio meters; no extra audio output required.
  if !self.session.outputs.contains(self.effectsOutput) {
  self.effectsOutput.alwaysDiscardsLateVideoFrames=true
  self.effectsOutput.setSampleBufferDelegate(self,queue:self.effectsQueue)
@@ -123,11 +140,7 @@ final class Camera: NSObject, ObservableObject, AVCaptureFileOutputRecordingDele
  }
  func captureOutput(_ output: AVCaptureOutput, didOutput sample: CMSampleBuffer, from connection: AVCaptureConnection) {
  if output === effectsOutput { effectsLock.lock(); let exporting=exportInProgress; effectsLock.unlock(); guard !exporting else { return }; let gen=generation(); let config=currentEffect(); if config.enabled, #available(macOS 12.0, *), Date().timeIntervalSince(lastEffectFrame)>0.025, let buffer=CMSampleBufferGetImageBuffer(sample) { lastEffectFrame=Date(); let image=processor.preview(buffer,strength:config.strength,feather:config.feather); DispatchQueue.main.async { if self.currentEffect().enabled && self.generation() == gen && !self.processingEffect { self.effectPreview=image } } }; return }
- guard Date().timeIntervalSince(meterTime) > 0.12 else { return }; guard output === ao, let desc = CMSampleBufferGetFormatDescription(sample), let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(desc) else { return }; let fmt = asbd.pointee; let n = CMSampleBufferGetNumSamples(sample); let channels = Int(fmt.mChannelsPerFrame); guard n > 0, channels > 0, fmt.mFormatID == kAudioFormatLinearPCM else { return }
- guard let sourceFormat = AVAudioFormat(streamDescription:asbd), let pcm = AVAudioPCMBuffer(pcmFormat:sourceFormat,frameCapacity:AVAudioFrameCount(n)) else { return }; pcm.frameLength = AVAudioFrameCount(n); guard CMSampleBufferCopyPCMDataIntoAudioBufferList(sample,at:0,frameCount:Int32(n),into:pcm.mutableAudioBufferList) == noErr else { return }
- let buffers = UnsafeMutableAudioBufferListPointer(pcm.mutableAudioBufferList); let interleaved = sourceFormat.isInterleaved
- func value(_ frame:Int,_ ch:Int) -> Float { let b = buffers[interleaved ? 0 : ch]; guard let data = b.mData else { return 0 }; let i = interleaved ? frame*channels+ch : frame; switch sourceFormat.commonFormat { case .pcmFormatFloat32: return data.assumingMemoryBound(to:Float.self)[i]; case .pcmFormatFloat64: return Float(data.assumingMemoryBound(to:Double.self)[i]); case .pcmFormatInt16: return Float(data.assumingMemoryBound(to:Int16.self)[i])/32768; case .pcmFormatInt32: return Float(data.assumingMemoryBound(to:Int32.self)[i])/2147483648; default: return 0 } }
- if Date().timeIntervalSince(meterTime) > 0.12 { meterTime = Date(); let peaks = (0..<channels).map { ch in (0..<n).reduce(Float(0)) { max($0,abs(value($1,ch))) } }; DispatchQueue.main.async { self.levels = peaks } }
+ // Metering is polled directly from the native recording connection.
 
  }
 }
