@@ -12,7 +12,7 @@ else
   echo "Link SDK not found; building without camera controls"
   rm -f Frame.app/Contents/MacOS/LinkControl Frame.app/Contents/Frameworks/libUVCCamera.dylib
 fi
-swiftc -parse-as-library Frame.swift LinkInspector.swift -o Frame.app/Contents/MacOS/Frame
+swiftc -parse-as-library Frame.swift LinkInspector.swift BokehProcessor.swift -o Frame.app/Contents/MacOS/Frame
 cp Info.plist Frame.app/Contents/Info.plist
 codesign --force --sign - Frame.app
 open Frame.app
