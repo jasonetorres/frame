@@ -231,7 +231,7 @@ struct ContentView: View {
  Text("frame.").font(.system(size:28,weight:.bold))
  Text("CREATOR STUDIO").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
  Spacer()
- Toggle("Distraction-free recording",isOn:$focusMode).toggleStyle(.checkbox).help("Hide settings during countdown and recording. Settings return when you stop.")
+ Toggle("Focus mode",isOn:$focusMode).toggleStyle(.checkbox).help("Hide the settings sidebar and expand the preview. Uncheck to restore settings.")
  Label("Local recording",systemImage:"internaldrive").font(.caption).foregroundStyle(.secondary)
  Button("Review / Trim") { editing = true }.disabled(camera.lastURL == nil || camera.recording || camera.processingEffect)
  }.padding(16)
@@ -273,7 +273,7 @@ struct ContentView: View {
  Button { if let url = camera.lastURL { NSWorkspace.shared.activateFileViewerSelecting([url]) } } label: { Label("Reveal take",systemImage:"folder") }.disabled(camera.lastURL == nil || camera.recording)
  }.padding(.vertical,8)
  }.padding(18).frame(maxWidth:.infinity,maxHeight:.infinity)
- if !(focusMode && (camera.recording || remaining > 0)) {
+ if !focusMode {
  Divider()
  ScrollView {
  VStack(alignment:.leading,spacing:16) {
