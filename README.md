@@ -2,7 +2,9 @@
 
 ### Your camera. Your studio.
 
-**A free, native macOS recording studio for creators. Built for creators. Ready for agents.**
+**Simpler than OBS. More control than QuickTime. Built for creators.**
+
+A free, native macOS recording studio with direct selection of supported camera resolutions and frame rates.
 
 Record talking heads, tutorials and product demos without juggling a camera app, teleprompter and shot list. Frame keeps your production local, with no account, subscription or watermark.
 
@@ -16,6 +18,10 @@ Record talking heads, tutorials and product demos without juggling a camera app,
 4. Launch Frame and grant camera and microphone permissions.
 
 Requires macOS 14 or later. Check the release notes for processor compatibility. Beta builds are ad-hoc signed, not Apple-notarized. If macOS blocks a trusted build, see System Settings → Privacy & Security after attempting to open it.
+
+## Why I built Frame
+
+I create a lot of video content — product demos, tutorials and talking heads. QuickTime was a little too basic for what I needed, and OBS was considerably more than I needed. I just wanted to connect my camera, choose its supported native resolution and frame rate, select my microphone and hit record. Add a teleprompter, framing guides, cinematic background blur and automatic take naming, and I have the studio I actually want to use every day. So I built Frame. It's free, native to macOS, and designed around creating content. Optional MCP support brings AI-assisted production planning into that workflow without making AI a requirement.
 
 ## Everything you need for your next take
 
