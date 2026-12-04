@@ -19,7 +19,44 @@ final class Camera: NSObject, ObservableObject, AVCaptureFileOutputRecordingDele
  @Published var effectPreview: CGImage?; @Published var processingEffect = false
  private var effectTake: (Double,Double)?
  @available(macOS 12.0, *) private lazy var processor = BokehProcessor()
- func setEffect(_ enabled:Bool,_ strength:Double,_ feather:Double) { effectsLock.lock(); effectConfig=(enabled,strength,feather); effectsLock.unlock(); if !enabled { effectPreview=nil }; queue.async { self.session.beginConfiguration(); if enabled && !self.session.outputs.contains(self.effectsOutput) { self.effectsOutput.alwaysDiscardsLateVideoFrames=true; self.effectsOutput.setSampleBufferDelegate(self,queue:self.effectsQueue); if self.session.canAddOutput(self.effectsOutput) { self.session.addOutput(self.effectsOutput) } } else if !enabled && self.session.outputs.contains(self.effectsOutput) { self.session.removeOutput(self.effectsOutput) }; self.session.commitConfiguration() } }
+ func setEffect(_ enabled:Bool,_ strength:Double,_ feather:Double) {
+ effectsLock.lock(); effectConfig=(enabled,strength,feather); effectsLock.unlock()
+ if !enabled { effectPreview=nil }
+ let device=cameras.first { $0.uniqueID == video }
+ let requested=modes.first { $0.id == mode }
+ queue.async {
+ guard self.target == nil, !self.movie.isRecording else { return }
+ let attached=self.session.outputs.contains(self.effectsOutput)
+ guard attached != enabled else { return }
+ self.session.beginConfiguration()
+ if enabled {
+ self.effectsOutput.alwaysDiscardsLateVideoFrames=true
+ self.effectsOutput.setSampleBufferDelegate(self,queue:self.effectsQueue)
+ if self.session.canAddOutput(self.effectsOutput) { self.session.addOutput(self.effectsOutput) }
+ } else { self.session.removeOutput(self.effectsOutput) }
+ self.session.commitConfiguration()
+ if let device=device, let requested=requested {
+ do {
+ try device.lockForConfiguration()
+ device.activeFormat=requested.format
+ device.activeVideoMinFrameDuration=requested.duration
+ device.activeVideoMaxFrameDuration=requested.duration
+ device.unlockForConfiguration()
+ } catch { DispatchQueue.main.async { self.ready=false; self.status=error.localizedDescription }; return }
+ }
+ let dimensions=device.map { CMVideoFormatDescriptionGetDimensions($0.activeFormat.formatDescription) }
+ let fps=device.map { 1 / $0.activeVideoMinFrameDuration.seconds } ?? 0
+ let matches=requested.map { m in let d=CMVideoFormatDescriptionGetDimensions(m.format.formatDescription); return dimensions?.width == d.width && dimensions?.height == d.height && abs(fps-m.fps)<0.05 } ?? false
+ let connected=self.movie.connection(with:.video)?.isActive == true && (!self.wantsAudio || self.movie.connection(with:.audio)?.isActive == true)
+ let effectOK = !enabled || self.session.outputs.contains(self.effectsOutput)
+ DispatchQueue.main.async {
+ self.ready=matches && connected && effectOK
+ if !effectOK { self.status="Bokeh output unavailable" }
+ else if !connected { self.status="Camera or microphone connection inactive" }
+ else if let d=dimensions { self.status=(matches ? "Active camera: " : "Format mismatch — active: ")+"\(d.width) × \(d.height) · "+String(format:"%.3f fps",fps) }
+ }
+ }
+ }
  private func currentEffect() -> (enabled:Bool,strength:Double,feather:Double) { effectsLock.lock(); defer { effectsLock.unlock() }; return effectConfig }
  @Published var cameras: [AVCaptureDevice] = []; @Published var microphones: [AVCaptureDevice] = []; @Published var video = ""; @Published var audio = ""; @Published var status = "Choose a camera"; @Published var recording = false
  @Published var modes: [CameraMode] = []; @Published var mode = 0; @Published var channel = 1; @Published var levels: [Float] = []; @Published var lastURL: URL?; @Published var ready = false
