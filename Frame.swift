@@ -253,7 +253,8 @@ struct ContentView: View {
 
  Divider()
  Text("PRODUCTION").font(.caption.weight(.bold)).foregroundStyle(accent)
- Button("Import Markdown script") { importProduction() }.disabled(camera.recording || remaining > 0 || camera.processingEffect)
+ Button("Reload MCP production") { refreshProduction(force: true) }.disabled(camera.recording || remaining > 0 || camera.processingEffect)
+  Button("Import Markdown script") { importProduction() }.disabled(camera.recording || remaining > 0 || camera.processingEffect)
  if !productionShots.isEmpty {
  Picker("Scene",selection:$selectedShot) { ForEach(productionShots.indices,id:\.self) { i in Text(productionShots[i].title).tag(i) } }.onChange(of:selectedShot) { _ in loadProductionShot(); persistProduction() }.disabled(camera.recording || remaining > 0)
  Text(productionShots[selectedShot].notes).font(.caption).foregroundStyle(.secondary)
@@ -322,7 +323,7 @@ struct ContentView: View {
  let shots: [ProductionShot]
  let selected: Int
  }
- private var manifestURL: URL { FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Frame/production.json") }
+ private var manifestURL: URL { URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support/Frame/production.json") }
  private func persistProduction() {
  do {
  let url=manifestURL
@@ -331,12 +332,29 @@ struct ContentView: View {
  try data.write(to:url,options:.atomic); productionRevision=data
  } catch { productionError=error.localizedDescription }
  }
- private func refreshProduction() {
- guard let data=try? Data(contentsOf:manifestURL), data != productionRevision,
- let manifest=try? JSONDecoder().decode(ProductionManifest.self,from:data), !manifest.shots.isEmpty, manifest.shots.indices.contains(manifest.selected) else { return }
- productionRevision=data; productionShots=manifest.shots; selectedShot=manifest.selected; projectName=manifest.title; autoNames=true; loadProductionShot()
- }
- private func loadProductionShot() {
+ private func refreshProduction(force: Bool = false) {
+    do {
+      let data = try Data(contentsOf: manifestURL)
+      guard force || data != productionRevision else { return }
+      let manifest = try JSONDecoder().decode(ProductionManifest.self, from: data)
+      guard !manifest.shots.isEmpty, manifest.shots.indices.contains(manifest.selected) else {
+        productionError = "Invalid production selection."
+        return
+      }
+      productionRevision = data
+      productionShots = manifest.shots
+      selectedShot = manifest.selected
+      projectName = manifest.title
+      autoNames = true
+      loadProductionShot()
+      productionError = ""
+    } catch {
+      if force || FileManager.default.fileExists(atPath: manifestURL.path) {
+        productionError = "MCP production: " + error.localizedDescription + " (" + manifestURL.path + ")"
+      }
+    }
+  }
+  private func loadProductionShot() {
  guard productionShots.indices.contains(selectedShot) else { return }
  let shot=productionShots[selectedShot]; shotNumber=selectedShot+1; script=shot.dialogue; showPrompter = !shot.dialogue.isEmpty; offset=0; playing=false
  }
