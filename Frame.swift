@@ -270,6 +270,7 @@ struct ContentView: View {
  @State private var productionRevision = Data()
  @State private var selectedShot = 0
  @State private var productionError = ""
+ @State private var importMessage = ""
  @State var editing = false
  @State var bokeh = false
  @AppStorage("frame.bokehStrength") var bokehStrength = 18.0
@@ -357,8 +358,11 @@ struct ContentView: View {
 
  Divider()
  Text("PRODUCTION").font(.caption.weight(.bold)).foregroundStyle(accent)
- Button("Reload MCP production") { refreshProduction(force: true) }.disabled(camera.recording || remaining > 0 || camera.processingEffect)
-  Button("Import Markdown script") { importProduction() }.disabled(camera.recording || remaining > 0 || camera.processingEffect)
+ Button("Import script (.txt or .md)") { importProduction() }.disabled(camera.recording || remaining > 0 || camera.processingEffect)
+ Button("Paste script") { if let text = NSPasteboard.general.string(forType:.string) { importScript(text, name:"Pasted script") } else { productionError="Copy your script to the clipboard first." } }.disabled(camera.recording || remaining > 0 || camera.processingEffect)
+ Text("No AI setup required. Use ## headings for optional scenes.").font(.caption2).foregroundStyle(.secondary)
+ if !importMessage.isEmpty { Text(importMessage).font(.caption).foregroundStyle(.secondary) }
+ DisclosureGroup("Optional AI / MCP integration") { Button("Reload MCP production") { refreshProduction(force: true) }.disabled(camera.recording || remaining > 0 || camera.processingEffect) }
  if !productionShots.isEmpty {
  Picker("Scene",selection:$selectedShot) { ForEach(productionShots.indices,id:\.self) { i in Text(productionShots[i].title).tag(i) } }.onChange(of:selectedShot) { _ in loadProductionShot(); persistProduction() }.disabled(camera.recording || remaining > 0)
  Text(productionShots[selectedShot].notes).font(.caption).foregroundStyle(.secondary)
@@ -404,23 +408,29 @@ struct ContentView: View {
  guard panel.runModal() == .OK, let url=panel.url else { return }
  do {
  let source=try String(contentsOf:url,encoding:.utf8)
- var title=url.deletingPathExtension().lastPathComponent
+ importScript(source,name:url.deletingPathExtension().lastPathComponent)
+ } catch { productionError=error.localizedDescription }
+ }
+ private func importScript(_ source:String,name:String) {
+ importMessage=""
+ guard !source.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else { productionError="The script is empty."; return }
+ var title=name
  var shots:[ProductionShot]=[]
  var heading:String?; var dialogue:[String]=[]; var notes:[String]=[]
- func flush() { if let h=heading { shots.append(ProductionShot(title:h,dialogue:dialogue.joined(separator:"\n").trimmingCharacters(in:.whitespacesAndNewlines),notes:notes.joined(separator:"\n"))) }; dialogue=[]; notes=[] }
+ func flush() { let spoken=dialogue.joined(separator:"\n").trimmingCharacters(in:.whitespacesAndNewlines); if heading != nil || !spoken.isEmpty { shots.append(ProductionShot(title:heading ?? "Introduction",dialogue:spoken,notes:notes.joined(separator:"\n"))) }; dialogue=[]; notes=[] }
  for line in source.components(separatedBy:.newlines) {
  if line.hasPrefix("# ") { title=String(line.dropFirst(2)) }
  else if line.hasPrefix("## ") { flush(); heading=String(line.dropFirst(3)) }
- else if heading != nil {
+ else {
  let lower=line.trimmingCharacters(in:.whitespaces).lowercased()
- if ["duration:","framing:","source:","bokeh:","notes:","type:"].contains(where:{lower.hasPrefix($0)}) { notes.append(line) }
+ if heading != nil && ["duration:","framing:","source:","bokeh:","notes:","type:"].contains(where:{lower.hasPrefix($0)}) { notes.append(line) }
  else { dialogue.append(line) }
  }
  }
  flush()
- guard !shots.isEmpty else { productionError="Use ## headings for scenes in your Markdown script."; return }
+ if shots.isEmpty { shots=[ProductionShot(title:"Script",dialogue:source,notes:"")] }
  productionShots=shots; selectedShot=0; projectName=title; autoNames=true; productionError=""; loadProductionShot(); persistProduction()
- } catch { productionError=error.localizedDescription }
+ importMessage="Loaded "+name+" · "+String(shots.count)+(shots.count == 1 ? " scene" : " scenes")
  }
  private struct ProductionManifest: Codable {
  let title: String
