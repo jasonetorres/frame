@@ -227,10 +227,12 @@ struct ContentView: View {
  Divider()
  Text("AUDIO").font(.caption.weight(.bold)).foregroundStyle(accent)
  Picker("Mic",selection:$camera.audio) { Text("None").tag(""); ForEach(camera.microphones,id:\.uniqueID) { Text($0.localizedName).tag($0.uniqueID) } }.onChange(of:camera.audio) { _ in camera.configure() }.disabled(camera.recording)
- Text("Native microphone channels").font(.caption).foregroundStyle(.secondary)
- if camera.levels.isEmpty { Text("Waiting for audio signal…").font(.caption).foregroundStyle(.secondary) }
- ForEach(Array(camera.levels.enumerated()),id:\.offset) { item in meter(channel:item.offset+1,peak:item.element) }
- HStack { Text("−60"); Spacer(); Text("−30"); Spacer(); Text("−12"); Spacer(); Text("0 dB") }.font(.caption2.monospaced()).foregroundStyle(.secondary)
+ if camera.audio.isEmpty { Text("Microphone off").font(.caption).foregroundStyle(.secondary) }
+ else {
+ meter(peak:camera.levels.max() ?? 0)
+ if camera.levels.isEmpty { Text("Meter unavailable").font(.caption2).foregroundStyle(.secondary) }
+ }
+
  Divider()
  Text("STORAGE").font(.caption.weight(.bold)).foregroundStyle(accent)
  TimelineView(.periodic(from:.now,by:5)) { _ in
@@ -251,10 +253,10 @@ struct ContentView: View {
  .onReceive(clock) { _ in if playing && showPrompter { offset += speed*0.03 } }
  .onChange(of:camera.recording) { active in if showPrompter { playing = active } }
  }
- func meter(channel:Int,peak:Float) -> some View {
+ func meter(peak:Float) -> some View {
  let db = max(-60.0,20*log10(Double(max(peak,0.000001))))
  return VStack(alignment:.leading,spacing:4) {
- HStack { Text("CH \(channel)"); Spacer(); Text(String(format:"%.1f dBFS",db)); if peak >= 0.999 { Text("CLIP").foregroundStyle(.red) } }.font(.caption.monospaced())
+ HStack { Text("Input level"); Spacer(); Text(String(format:"%.1f dBFS",db)); if peak >= 0.999 { Text("CLIP").foregroundStyle(.red) } }.font(.caption.monospaced())
  GeometryReader { g in ZStack(alignment:.leading) { Capsule().fill(Color.white.opacity(0.09)); Capsule().fill(LinearGradient(colors:[.green,.yellow,.red],startPoint:.leading,endPoint:.trailing)).frame(width:g.size.width).mask(alignment:.leading) { Rectangle().frame(width:g.size.width*CGFloat(min(1,max(0,(db+60)/60)))) } } }.frame(height:8)
  }
  }
