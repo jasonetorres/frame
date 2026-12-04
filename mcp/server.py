@@ -2,6 +2,8 @@ from pathlib import Path
 import json
 import os
 import tempfile
+import re
+import unicodedata
 from mcp.server.fastmcp import FastMCP
 
 mcp = FastMCP("Frame")
@@ -70,6 +72,37 @@ def load_shot(number: int) -> dict:
 def export_project() -> dict:
     """Return the current production manifest for editing agents."""
     return read()
+
+def take_inventory():
+    data = read()
+    folder_file = ROOT / "recording-folder.json"
+    folder = Path(json.loads(folder_file.read_text())["path"]) if folder_file.exists() else Path.home()
+    prefix = "_".join(filter(None, re.split(r"[^\w]+|_+", data["title"]))) or "Project"
+    pattern = re.compile(re.escape(prefix) + r"_Shot_(\d+)_Take_(\d+)(\.bokeh)?\.mov$")
+    takes = {}
+    for path in folder.iterdir():
+        match = pattern.fullmatch(path.name)
+        if not match or not path.is_file():
+            continue
+        shot, take = map(int, match.group(1, 2))
+        entry = takes.setdefault((shot, take), {"shot": shot, "take": take})
+        entry["bokeh" if match.group(3) else "original"] = {"path": str(path), "bytes": path.stat().st_size}
+    return data, folder, sorted(takes.values(), key=lambda t: (t["shot"], t["take"]))
+
+@mcp.tool()
+def list_takes() -> dict:
+    """Discover existing production recordings in Frame's current recording folder. Read only."""
+    data, folder, takes = take_inventory()
+    return {"title": data["title"], "folder": str(folder), "takes": takes}
+
+@mcp.tool()
+def production_status() -> dict:
+    """Report scenes with and without discovered original takes; does not judge recording quality."""
+    data, folder, takes = take_inventory()
+    return {"title": data["title"], "folder": str(folder), "selected": data["selected"] + 1,
+            "scenes": [{"number": i, "title": shot["title"], "takes": [t for t in takes if t["shot"] == i],
+                        "has_original": any(t["shot"] == i and "original" in t for t in takes)}
+                       for i, shot in enumerate(data["shots"], 1)]}
 
 if __name__ == "__main__":
     mcp.run(transport="stdio")
