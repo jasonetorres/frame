@@ -1,4 +1,5 @@
 import unittest
+import json
 import tempfile
 from pathlib import Path
 import server
@@ -24,6 +25,21 @@ class ProductionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             server.load_shot(0)
         self.assertEqual(server.list_shots()["selected"], 0)
+
+    def test_take_inventory(self):
+        server.create_project("Frame Demo", [{"title": "Opening"}, {"title": "Closing"}])
+        folder = server.ROOT / "takes"
+        folder.mkdir()
+        (server.ROOT / "recording-folder.json").write_text(json.dumps({"path": str(folder)}))
+        for name in ["Frame_Demo_Shot_01_Take_01.mov", "Frame_Demo_Shot_01_Take_01.bokeh.mov", "Other_Shot_02_Take_01.mov"]:
+            (folder / name).write_bytes(b"test")
+        takes = server.list_takes()["takes"]
+        self.assertEqual(len(takes), 1)
+        self.assertIn("original", takes[0])
+        self.assertIn("bokeh", takes[0])
+        scenes = server.production_status()["scenes"]
+        self.assertTrue(scenes[0]["has_original"])
+        self.assertFalse(scenes[1]["has_original"])
 
 if __name__ == "__main__":
     unittest.main()
