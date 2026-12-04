@@ -40,9 +40,13 @@ struct LinkInspector: View {
  Toggle(label,isOn:Binding(get:{values[key]=="1"},set:{run([key,$0 ? "1":"0"])}))
  }
  func numeric(_ label:String,key:String,value:Binding<String>) -> some View {
- VStack(alignment:.leading) {
+ let minimum = values[key + "Min"] ?? "?"
+ let maximum = values[key + "Max"] ?? "?"
+ let step = values[key + "Step"] ?? "?"
+ let rangeLabel = "Range: \(minimum)–\(maximum) · step \(step)"
+ return VStack(alignment:.leading) {
  Text(label).font(.caption)
- Text("Range: "+(values[key+"Min"] ?? "?")+"–"+(values[key+"Max"] ?? "?")+" · step "+(values[key+"Step"] ?? "?")).font(.caption2)
+ Text(rangeLabel).font(.caption2)
  HStack { TextField(label,text:value); Button("Apply") { run([key,value.wrappedValue]) } }
  }
  }
