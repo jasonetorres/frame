@@ -58,7 +58,9 @@ final class Camera: NSObject, ObservableObject, AVCaptureFileOutputRecordingDele
  if let a = a, let input = try? AVCaptureDeviceInput(device:a), self.session.canAddInput(input) { self.session.addInput(input); audioOK = true }
  if !self.session.outputs.contains(self.movie), self.session.canAddOutput(self.movie) { self.session.addOutput(self.movie) }
  if !self.session.outputs.contains(self.ao), self.session.canAddOutput(self.ao) { self.ao.setSampleBufferDelegate(self,queue:self.queue); self.session.addOutput(self.ao) }
- if self.session.canSetSessionPreset(.inputPriority) { self.session.sessionPreset = .inputPriority }
+ // macOS does not support AVCaptureSession.Preset.inputPriority.
+ // Configure the session without that preset, then lock the device's active format below.
+ if self.session.canSetSessionPreset(.high) { self.session.sessionPreset = .high }
  self.session.commitConfiguration(); if !self.session.isRunning { self.session.startRunning() }
  var problem = ""; if let v = v, let m = m { do { try v.lockForConfiguration(); v.activeFormat = m.format; v.activeVideoMinFrameDuration = m.duration; v.activeVideoMaxFrameDuration = m.duration; v.unlockForConfiguration() } catch { problem = error.localizedDescription } }
  self.wantsAudio = a != nil
