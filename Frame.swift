@@ -279,7 +279,8 @@ struct ContentView: View {
  @AppStorage("frame.prompterScript") var script = "Paste your talking-head script here."
  @State var playing = false
  @State var offset = 0.0
- let clock = Timer.publish(every: 0.03, on: .main, in: .common).autoconnect()
+ @State private var scrollClock = Timer.publish(every: 0.03, on: .main, in: .common).autoconnect()
+ @State private var lastScrollTick: Date?
  let accent = Color(red:0.68,green:0.40,blue:1)
  var body: some View {
  VStack(spacing:0) {
@@ -392,7 +393,11 @@ struct ContentView: View {
  .onChange(of:bokeh) { _ in camera.setEffect(bokeh,bokehStrength,bokehFeather) }
  .onChange(of:bokehStrength) { _ in camera.setEffect(bokeh,bokehStrength,bokehFeather) }
  .onChange(of:bokehFeather) { _ in camera.setEffect(bokeh,bokehStrength,bokehFeather) }
- .onReceive(clock) { _ in if playing && showPrompter { offset += speed*0.03 } }
+ .onReceive(scrollClock) { now in
+ let elapsed = lastScrollTick.map { min(0.1,max(0,now.timeIntervalSince($0))) } ?? 0.03
+ lastScrollTick = now
+ if playing && showPrompter { offset += speed*elapsed }
+ }
  .onChange(of:camera.recording) { active in if showPrompter { if active { offset=0 }; playing = active } }
  .onDisappear { countdownTask?.cancel() }
  .onAppear { refreshProduction() }
